@@ -1,0 +1,16 @@
+syntax = "proto3";
+
+package taskmesh.control.v1;
+
+import "google/protobuf/empty.proto";
+
+option go_package = "github.com/gemhr/TaskMesh/gen/taskmesh/control/v1";
+
+// Probe 只提供 Controller 进程连通性验证。
+service Probe {
+  rpc Identify(google.protobuf.Empty) returns (Identity);
+}
+
+message Identity {
+  string service = 1;
+}

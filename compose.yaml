@@ -1,0 +1,125 @@
+x-mysql-client: &mysql-client
+  TASKMESH_MYSQL_ADDR: mysql:3306
+  TASKMESH_MYSQL_USER: taskmesh
+  TASKMESH_MYSQL_PASSWORD: ${TASKMESH_MYSQL_PASSWORD:?set TASKMESH_MYSQL_PASSWORD}
+  TASKMESH_MYSQL_DATABASE: taskmesh
+
+x-amqp-client: &amqp-client
+  TASKMESH_AMQP_ADDR: rabbitmq:5672
+  TASKMESH_AMQP_USER: taskmesh
+  TASKMESH_AMQP_PASSWORD: ${TASKMESH_AMQP_PASSWORD:?set TASKMESH_AMQP_PASSWORD}
+
+x-journal: &journal
+  TASKMESH_JOURNAL_PATH: /var/lib/taskmesh/journal.sqlite
+
+services:
+  mysql:
+    image: mysql:8.4.13.1@sha256:8c233bad33d520a7aae1c1e619c3a9775f4a1ba2d463d692fada04ec7f40be00
+    command: ["--innodb-flush-log-at-trx-commit=1", "--sync-binlog=1", "--log-bin=binlog"]
+    environment:
+      MYSQL_DATABASE: taskmesh
+      MYSQL_USER: taskmesh
+      MYSQL_PASSWORD: ${TASKMESH_MYSQL_PASSWORD:?set TASKMESH_MYSQL_PASSWORD}
+      MYSQL_ROOT_PASSWORD: ${TASKMESH_MYSQL_ROOT_PASSWORD:?set TASKMESH_MYSQL_ROOT_PASSWORD}
+    volumes:
+      - mysql-data:/var/lib/mysql
+      - ./migrations/mysql:/taskmesh-migrations:ro
+    ports:
+      - "127.0.0.1:${TASKMESH_MYSQL_PORT:-3306}:3306"
+    cpus: 2.0
+    mem_limit: 2g
+    healthcheck:
+      test: ["CMD-SHELL", "MYSQL_PWD=\"$$MYSQL_PASSWORD\" mysql --protocol=TCP -h 127.0.0.1 -u \"$$MYSQL_USER\" \"$$MYSQL_DATABASE\" -Nse 'SELECT 1' >/dev/null"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+
+  rabbitmq:
+    image: rabbitmq:4.4.1-management@sha256:1c70aa901955dff9c3c86975cf77a9498a6e3448336a2e049dde888b44f9b977
+    hostname: rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: taskmesh
+      RABBITMQ_DEFAULT_PASS: ${TASKMESH_AMQP_PASSWORD:?set TASKMESH_AMQP_PASSWORD}
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+    ports:
+      - "127.0.0.1:${TASKMESH_AMQP_PORT:-5672}:5672"
+      - "127.0.0.1:${TASKMESH_RABBITMQ_UI_PORT:-15672}:15672"
+    cpus: 1.0
+    mem_limit: 1g
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
+      interval: 4s
+      timeout: 5s
+      retries: 30
+
+  api:
+    image: taskmesh-api:wp2
+    build:
+      context: .
+      args:
+        SERVICE: taskmesh-api
+    environment:
+      <<: *mysql-client
+      TASKMESH_HTTP_ADDR: 0.0.0.0:8080
+    depends_on:
+      mysql:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${TASKMESH_API_PORT:-8080}:8080"
+    cpus: 0.5
+    mem_limit: 256m
+
+  controller:
+    image: taskmesh-controller:wp2
+    build:
+      context: .
+      args:
+        SERVICE: taskmesh-controller
+    environment:
+      <<: [*mysql-client, *amqp-client]
+      TASKMESH_GRPC_ADDR: 0.0.0.0:9090
+    depends_on:
+      mysql:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${TASKMESH_GRPC_PORT:-9090}:9090"
+    cpus: 1.0
+    mem_limit: 768m
+
+  executor:
+    image: taskmesh-executor:wp2
+    build:
+      context: .
+      args:
+        SERVICE: taskmesh-executor
+    environment:
+      <<: *journal
+      TASKMESH_CONTROLLER_TARGET: controller:9090
+    volumes:
+      - executor-data:/var/lib/taskmesh
+    depends_on:
+      controller:
+        condition: service_started
+    cpus: 0.5
+    mem_limit: 409m
+
+  smoke:
+    profiles: ["smoke"]
+    image: taskmesh-smoke:wp2
+    build:
+      context: .
+      args:
+        SERVICE: taskmesh-smoke
+    environment:
+      <<: [*mysql-client, *amqp-client, *journal]
+      TASKMESH_CONTROLLER_TARGET: controller:9090
+    volumes:
+      - executor-data:/var/lib/taskmesh
+
+volumes:
+  mysql-data:
+  rabbitmq-data:
+  executor-data:

@@ -1,2 +1,27 @@
 # 本地 AI 交接文档
 /.ai/
+
+# 本地配置、凭据与运行产物
+.env
+.env.*
+!.env.example
+/configs/*.local.*
+/secrets/
+*.pem
+*.key
+/bin/
+/.tools/
+*.exe
+*.log
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+
+
+/data/
+
+
+__pycache__/

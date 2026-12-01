@@ -1,0 +1,9 @@
+version: "2"
+sql:
+  - engine: mysql
+    schema: migrations/mysql
+    queries: sql/mysql
+    gen:
+      go:
+        package: mysqlquery
+        out: internal/platform/mysql/mysqlquery

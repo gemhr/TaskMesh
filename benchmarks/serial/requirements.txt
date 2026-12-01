@@ -1,0 +1,6 @@
+PyMySQL[rsa]==1.2.4
+cryptography==50.0.2
+cffi==2.1.1
+pycparser==3.12
+pika==1.4.4
+psutil==7.2.2

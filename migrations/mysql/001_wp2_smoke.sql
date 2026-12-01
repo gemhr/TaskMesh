@@ -1,0 +1,4 @@
+CREATE TABLE IF NOT EXISTS wp2_smoke_record (
+    id VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
+    payload VARBINARY(255) NOT NULL
+) ENGINE=InnoDB;
