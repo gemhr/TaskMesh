@@ -44,11 +44,16 @@ func openFixture(t *testing.T) (context.Context, *sql.DB, mysql.Config) {
 
 func generateFixture(t *testing.T, ctx context.Context, db *sql.DB, key string, count int) (int64, map[string]generation.Envelope) {
 	t.Helper()
+	return generateFixtureAtEpoch(t, ctx, db, key, count, 1)
+}
+
+func generateFixtureAtEpoch(t *testing.T, ctx context.Context, db *sql.DB, key string, count int, epoch int64) (int64, map[string]generation.Envelope) {
+	t.Helper()
 	plan := generation.Plan{ExecutorID: "outbox-" + key, Items: make([]string, count)}
 	for i := range plan.Items {
 		plan.Items[i] = fmt.Sprintf("outbox:v1:%09d", i)
 	}
-	_, err := db.ExecContext(ctx, `INSERT INTO executor_nodes VALUES (?,1,TIMESTAMPADD(HOUR,1,UTC_TIMESTAMP(6)),'INDEPENDENT')`, plan.ExecutorID)
+	_, err := db.ExecContext(ctx, `INSERT INTO executor_nodes VALUES (?,?,TIMESTAMPADD(HOUR,1,UTC_TIMESTAMP(6)),'INDEPENDENT')`, plan.ExecutorID, epoch)
 	requireOK(t, err)
 	s := generation.New(db)
 	job, err := s.Accept(ctx, "wp1-outbox", key, plan)
@@ -68,7 +73,7 @@ func generateFixture(t *testing.T, ctx context.Context, db *sql.DB, key string, 
 		requireOK(t, rows.Scan(&id, &body))
 		var e generation.Envelope
 		requireOK(t, json.Unmarshal(body, &e))
-		if id != fmt.Sprintf("execute-%d", e.AttemptID) || id != e.MessageID || e.ManifestID != job || e.ExecutorID != plan.ExecutorID || e.Epoch != 1 || e.Kind != "EXECUTE" {
+		if id != fmt.Sprintf("execute-%d", e.AttemptID) || id != e.MessageID || e.ManifestID != job || e.ExecutorID != plan.ExecutorID || e.Epoch != epoch || e.Kind != "EXECUTE" {
 			t.Fatalf("正式命令错误 %+v", e)
 		}
 		expected[id] = e

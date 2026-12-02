@@ -19,12 +19,16 @@ func Run(ctx context.Context, _ config.Config, log *slog.Logger) error {
 	}
 	initCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	db, err := journal.Open(initCtx, path)
+	executorID := os.Getenv("TASKMESH_EXECUTOR_ID")
+	if executorID == "" {
+		executorID = "executor"
+	}
+	db, err := journal.OpenReceiver(initCtx, journal.Config{Path: path, ExecutorID: executorID})
 	if err != nil {
 		return err
 	}
 	defer db.Close()
-	mode, synchronous, err := journal.Settings(initCtx, db)
+	mode, synchronous, err := db.Settings(initCtx)
 	if err != nil {
 		return err
 	}
@@ -41,7 +45,7 @@ func Run(ctx context.Context, _ config.Config, log *slog.Logger) error {
 	if err != nil {
 		return fmt.Errorf("identify Controller: %w", err)
 	}
-	log.Info("service_started", "controller", id, "journal_mode", mode, "synchronous", synchronous)
+	log.Info("service_started", "controller", id, "executor_id", executorID, "journal_volume_id", db.VolumeID(), "journal_mode", mode, "synchronous", synchronous)
 	<-ctx.Done()
 	log.Info("service_stopping")
 	return nil

@@ -25,7 +25,7 @@ import (
 
 func realDispatchFixture(t *testing.T) (context.Context, *sql.DB, *amqp.Channel, mysql.Config) {
 	t.Helper()
-	if c := os.Getenv("TASKMESH_DISPATCH_BROKER"); !strings.HasPrefix(c, "tm-stage4-wp2-") && !strings.HasPrefix(c, "tm-stage4-wp3-") {
+	if c := os.Getenv("TASKMESH_DISPATCH_BROKER"); !strings.HasPrefix(c, "tm-stage4-wp2-") && !strings.HasPrefix(c, "tm-stage4-wp3-") && !strings.HasPrefix(c, "tm-stage5-wp3-") {
 		t.Skip("需要隔离的 WP2 MySQL 与 RabbitMQ")
 	}
 	ctx, db, cfg := openFixture(t)
@@ -57,7 +57,12 @@ type auditMessage struct {
 
 func addRoute(t *testing.T, ctx context.Context, db *sql.DB, ch *amqp.Channel, key string, count int, expected map[string]auditMessage) (int64, string) {
 	t.Helper()
-	job, items := generateFixture(t, ctx, db, key, count)
+	return addRouteAtEpoch(t, ctx, db, ch, key, count, expected, 1)
+}
+
+func addRouteAtEpoch(t *testing.T, ctx context.Context, db *sql.DB, ch *amqp.Channel, key string, count int, expected map[string]auditMessage, epoch int64) (int64, string) {
+	t.Helper()
+	job, items := generateFixtureAtEpoch(t, ctx, db, key, count, epoch)
 	var route string
 	for _, e := range items {
 		route = e.ExecutorID

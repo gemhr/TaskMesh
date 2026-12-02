@@ -37,6 +37,7 @@ func TestWP3Capacity(t *testing.T) {
 		{"e1", 10000, 256, 64, false, 2 * time.Millisecond}, {"e2", 10000, 512, 128, false, 2 * time.Millisecond},
 		{"e3", 10000, 512, 128, true, 2 * time.Millisecond}, {"capacity", 105000, 512, 128, true, 2 * time.Millisecond},
 	}
+	stage5 := os.Getenv("TASKMESH_STAGE5_E2E") == "1"
 	if os.Getenv("TASKMESH_WP3_REPEAT") == "1" {
 		c := rounds[len(rounds)-1]
 		c.name = "capacity-a"
@@ -44,12 +45,17 @@ func TestWP3Capacity(t *testing.T) {
 		b.name = "capacity-b"
 		rounds = append(rounds[:0], c, b)
 	}
+	if stage5 && os.Getenv("TASKMESH_WP3_REPEAT") != "1" {
+		rounds = append(rounds[:0], rounds[0], rounds[4], rounds[5])
+		rounds[0].budget, rounds[0].batch, rounds[0].overlap, rounds[0].coalesce = 512, 128, true, 2*time.Millisecond
+	}
 	for _, c := range rounds {
 		t.Run(c.name, func(t *testing.T) {
 			roundCtx, stop := context.WithCancel(ctx)
 			defer stop()
 			plans := make([]generation.Plan, 16)
 			queues := map[string]int{}
+			receivers := map[string]*stage5Receiver{}
 			for i := range plans {
 				n := c.count / 16
 				if i < c.count%16 {
@@ -59,6 +65,9 @@ func TestWP3Capacity(t *testing.T) {
 				queue, err := broker.Declare(ch, route)
 				requireOK(t, err)
 				queues[queue] = n
+				if stage5 {
+					receivers[route] = startStage5Receiver(t, roundCtx, route, n)
+				}
 				_, err = db.ExecContext(ctx, "INSERT INTO executor_nodes VALUES (?,1,UTC_TIMESTAMP(6)+INTERVAL 1 HOUR,'INDEPENDENT')", route)
 				requireOK(t, err)
 				plans[i] = generation.Plan{ExecutorID: route, Items: make([]string, n)}
@@ -120,6 +129,11 @@ func TestWP3Capacity(t *testing.T) {
 			}
 			var published int
 			requireOK(t, db.QueryRowContext(ctx, `SELECT COUNT(*) FROM outbox_events o JOIN execution_attempts a ON a.id=o.attempt_id JOIN execution_units u ON u.id=a.execution_unit_id WHERE u.job_id BETWEEN ? AND ? AND o.status='PUBLISHED'`, ids[0], ids[len(ids)-1]).Scan(&published))
+			if stage5 {
+				for _, r := range receivers {
+					r.await(t, ctx)
+				}
+			}
 			elapsed := time.Since(start)
 			if published != c.count {
 				t.Fatal(published)
@@ -178,7 +192,23 @@ func TestWP3Capacity(t *testing.T) {
 			if len(expected) != c.count || units != c.count || attempts != c.count || outboxes != c.count || live != 0 {
 				t.Fatal(len(expected), units, attempts, outboxes, live)
 			}
-			auditQueues(t, ctx, ch, queues, expected)
+			var consumerEvidence any
+			var brokerVerify time.Duration
+			if stage5 {
+				for _, r := range receivers {
+					r.drain(t, ctx)
+				}
+				verifyStart := time.Now()
+				empty := make(map[string]int, len(queues))
+				for q := range queues {
+					empty[q] = 0
+				}
+				facts := waitStage5Queues(t, ctx, empty, 0)
+				brokerVerify = time.Since(verifyStart)
+				consumerEvidence = auditStage5Receivers(t, ctx, receivers, expected, facts)
+			} else {
+				auditQueues(t, ctx, ch, queues, expected)
+			}
 			after := dispatchDB.Stats()
 			v := map[string]any{"count": c.count, "jobs": ids, "wall_seconds": elapsed.Seconds(), "rate": float64(published) / elapsed.Seconds(),
 				"generation_seconds": genTime.Seconds(), "dispatch_seconds": dispatched.end.Sub(dispatched.start).Seconds(),
@@ -186,7 +216,7 @@ func TestWP3Capacity(t *testing.T) {
 				"dispatcher": st, "mq": p.Status(), "queues": queues, "budget": c.budget, "batch": c.batch, "overlap": c.overlap,
 				"lock_before": before, "lock_after": lockMetrics(t, ctx, db), "wait_count": after.WaitCount - poolBefore.WaitCount,
 				"wait_ns": after.WaitDuration - poolBefore.WaitDuration, "units": units, "attempts": attempts, "outboxes": outboxes,
-				"published": published, "consumed": len(expected), "residual": live, "bytes_min": bytesMin, "bytes_max": bytesMax}
+				"stage5": stage5, "consumers": consumerEvidence, "broker_verify_seconds": brokerVerify.Seconds(), "published": published, "consumed": published, "residual": live, "bytes_min": bytesMin, "bytes_max": bytesMax}
 			writeWP3(t, c.name, v)
 			t.Logf("%s %d 全量完成，%.1f/s，%s", c.name, published, float64(published)/elapsed.Seconds(), elapsed)
 		})
