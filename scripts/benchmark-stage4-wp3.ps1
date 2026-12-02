@@ -1,0 +1,90 @@
+param([ValidateSet("Capacity","Recovery")][string]$Phase="Capacity",[switch]$Repeat,[string]$RunPattern,[switch]$Race)
+
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+Push-Location (Join-Path $PSScriptRoot '..')
+$project = 'tm-stage4-wp3-' + [Guid]::NewGuid().ToString('N').Substring(0,8)
+$out = (New-Item -ItemType Directory -Force ".ai/stage4-wp3/$project").FullName
+$ports = @()
+$listeners = @()
+try {
+    for ($i = 0; $i -lt 3; $i++) {
+        $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0)
+        $listener.Start()
+        $listeners += $listener
+        $ports += $listener.LocalEndpoint.Port
+    }
+} finally { foreach ($listener in $listeners) { $listener.Stop() } }
+$moduleCache = (go env GOMODCACHE).Trim()
+$vars = @{
+    TASKMESH_MYSQL_PORT = "$($ports[0])"
+    TASKMESH_MYSQL_ADDR = "127.0.0.1:$($ports[0])"
+    TASKMESH_MYSQL_USER = 'taskmesh'
+    TASKMESH_MYSQL_DATABASE = 'taskmesh'
+    TASKMESH_MYSQL_PASSWORD = [Guid]::NewGuid().ToString('N')
+    TASKMESH_MYSQL_ROOT_PASSWORD = [Guid]::NewGuid().ToString('N')
+    TASKMESH_AMQP_PORT = "$($ports[1])"
+    TASKMESH_AMQP_ADDR = "127.0.0.1:$($ports[1])"
+    TASKMESH_RABBITMQ_UI_PORT = "$($ports[2])"
+    TASKMESH_AMQP_USER = 'taskmesh'
+    TASKMESH_AMQP_PASSWORD = [Guid]::NewGuid().ToString('N')
+    TASKMESH_DISPATCH_EVIDENCE = $out
+    TASKMESH_DISPATCH_BROKER = "$project-rabbitmq-1"
+    TASKMESH_OUTBOX_INTEGRATION = '1'
+    TASKMESH_WP3_REPEAT = "$([int]$Repeat.IsPresent)"
+    GOCACHE = 'D:/dev-cache/go/build'
+    GOMODCACHE = 'D:/dev-cache/go/mod'
+    GOPROXY = "file:///$($moduleCache.Replace('\','/'))/cache/download,https://proxy.golang.org,direct"
+    TEMP = (New-Item -ItemType Directory -Force '.ai/tmp').FullName
+    TMP = (Resolve-Path '.ai/tmp').Path
+}
+$saved = @{}
+try {
+    foreach ($name in $vars.Keys) {
+        $saved[$name] = [Environment]::GetEnvironmentVariable($name)
+        [Environment]::SetEnvironmentVariable($name,$vars[$name])
+    }
+    docker compose -p $project config --quiet
+    docker compose -p $project up -d --wait mysql rabbitmq
+    & ./scripts/migrate.ps1 -Project $project
+    & ./scripts/migrate.ps1 -Project $project
+    docker compose -p $project exec -T mysql sh -ec 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot -e "GRANT PROCESS ON *.* TO \"taskmesh\"@\"%\""'
+    docker compose -p $project exec -T rabbitmq rabbitmq-diagnostics -q server_version | Set-Content -Encoding utf8 (Join-Path $out 'rabbitmq-version.txt')
+    $binary=Join-Path $out 'outbox-wp3.test.exe'
+    $mysqlFlags = docker compose -p $project exec -T mysql sh -ec 'MYSQL_PWD="$MYSQL_PASSWORD" mysql -u "$MYSQL_USER" -Nse "SELECT VERSION(),@@transaction_isolation,@@innodb_flush_log_at_trx_commit,@@log_bin,@@sync_binlog"'
+    $mysqlFlags | Set-Content -Encoding utf8 (Join-Path $out 'mysql-persistence.tsv')
+    if ($mysqlFlags -notmatch 'REPEATABLE-READ	1	1	1$') { throw 'MySQL 持久配置不符合实验口径' }
+    $raceFlags = @()
+    if ($Race) { $raceFlags = @('-race') }
+    go test @raceFlags -c -o $binary ./internal/controller/outbox
+    Get-FileHash -LiteralPath $binary |
+        ForEach-Object { "$($_.Hash) $($_.Path)" } |
+        Set-Content -Encoding utf8 (Join-Path $out 'binary-sha256.txt')
+    $match = $(if ($Phase -eq "Capacity") {'^TestWP3Capacity$'} else {'^(TestWP3Recovery|TestDispatchRealBrokerOutage|TestDispatchRealDBFailureAndBackpressure|TestDispatchRealReturnAndStop|TestDispatchCommitUnknownReread|TestDispatchForcedHandoff)$'})
+    if ($RunPattern) { $match = $RunPattern }
+    $sampling=Start-Job -ArgumentList "$project-mysql-1","$project-rabbitmq-1",(Join-Path $out 'timeline.jsonl') -ScriptBlock {
+        param($mysql,$rabbit,$path)
+        docker stats --format '{{json .}}' $mysql $rabbit | ForEach-Object {
+            if ($_ -match '\{.*\}') {
+                @{utc=[DateTime]::UtcNow.ToString('o');docker=$Matches[0] | ConvertFrom-Json} |
+                    ConvertTo-Json -Compress | Add-Content -Encoding utf8 $path
+            }
+        }
+    }
+    try {
+        & $binary "-test.v" "-test.run=$match" | Tee-Object -FilePath (Join-Path $out "$Phase.log")
+    } finally {
+        Stop-Job $sampling
+        Receive-Job $sampling
+        Remove-Job $sampling
+    }
+    docker stats --no-stream --format '{{json .}}' "$project-mysql-1" "$project-rabbitmq-1" |
+        Set-Content -Encoding utf8 (Join-Path $out 'post-run-docker-stats.jsonl')
+    "原始证据 $out"
+} finally {
+    try { docker compose -p $project down -v }
+    finally {
+        foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name,$saved[$name]) }
+        Pop-Location
+    }
+}

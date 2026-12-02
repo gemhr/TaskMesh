@@ -66,11 +66,28 @@ type Manifest struct {
 }
 
 type OutboxEvent struct {
-	MessageID   string
-	AttemptID   int64
-	CommandKind string
-	Envelope    json.RawMessage
-	Status      string
+	MessageID       string
+	AttemptID       int64
+	CommandKind     string
+	Envelope        json.RawMessage
+	Status          string
+	Owner           sql.NullString
+	ClaimGeneration int64
+	LeaseUntil      sql.NullTime
+	NextAttemptAt   time.Time
+	AvailableAt     sql.NullTime
+	RetryCount      int32
+}
+
+type OutboxPublishObservation struct {
+	MessageID       string
+	ClaimGeneration int64
+	Owner           []byte
+	Outcome         string
+	ReturnCode      uint16
+	Reason          string
+	Decision        string
+	RecordedAt      time.Time
 }
 
 type Wp2SmokeRecord struct {
