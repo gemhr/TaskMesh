@@ -33,14 +33,22 @@ func (c boundedConn) Write(p []byte) (int, error) {
 }
 
 func Dial(ctx context.Context, timeout time.Duration) (*amqp.Connection, error) {
+	conn, _, err := dialSocket(ctx, timeout)
+	return conn, err
+}
+
+// dialSocket 仅向拥有整条连接的恢复管理器交出原始套接字。
+func dialSocket(ctx context.Context, timeout time.Duration) (*amqp.Connection, net.Conn, error) {
 	addr, user, password := os.Getenv("TASKMESH_AMQP_ADDR"), os.Getenv("TASKMESH_AMQP_USER"), os.Getenv("TASKMESH_AMQP_PASSWORD")
 	if addr == "" || user == "" || password == "" {
-		return nil, errors.New("TASKMESH_AMQP_ADDR, TASKMESH_AMQP_USER and TASKMESH_AMQP_PASSWORD are required")
+		return nil, nil, errors.New("TASKMESH_AMQP_ADDR, TASKMESH_AMQP_USER and TASKMESH_AMQP_PASSWORD are required")
 	}
 	uri := url.URL{Scheme: "amqp", Host: addr, User: url.UserPassword(user, password), Path: "/"}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	dialer := net.Dialer{}
+	var socket net.Conn
+	var cancelHandshake func() bool
 	conn, err := amqp.DialConfig(uri.String(), amqp.Config{
 		Heartbeat: 5 * time.Second,
 		Dial: func(network, addr string) (net.Conn, error) {
@@ -53,22 +61,34 @@ func Dial(ctx context.Context, timeout time.Duration) (*amqp.Connection, error) 
 				raw.Close()
 				return nil, err
 			}
+			socket = raw
+			cancelHandshake = context.AfterFunc(ctx, func() { _ = raw.Close() })
 			return boundedConn{Conn: raw, timeout: timeout}, nil
 		},
 	})
+	if cancelHandshake != nil {
+		cancelHandshake()
+	}
+	if err == nil && ctx.Err() != nil {
+		_ = socket.Close()
+		err = ctx.Err()
+	}
 	if err != nil {
+		if socket != nil {
+			_ = socket.Close()
+		}
 		// URI 解析错误可能附带凭据，日志只公开失败类别。
 		var protocol *amqp.Error
 		if errors.As(err, &protocol) {
-			return nil, fmt.Errorf("connect RabbitMQ: AMQP reply %d", protocol.Code)
+			return nil, nil, fmt.Errorf("connect RabbitMQ: AMQP reply %d", protocol.Code)
 		}
 		var network *net.OpError
 		if errors.As(err, &network) {
-			return nil, fmt.Errorf("connect RabbitMQ: %w", network)
+			return nil, nil, fmt.Errorf("connect RabbitMQ: %w", network)
 		}
-		return nil, fmt.Errorf("connect RabbitMQ: %T", err)
+		return nil, nil, fmt.Errorf("connect RabbitMQ: %T", err)
 	}
-	return conn, nil
+	return conn, socket, nil
 }
 
 func Declare(ch *amqp.Channel, id string) (string, error) {
