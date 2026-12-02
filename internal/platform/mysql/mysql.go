@@ -15,6 +15,7 @@ type Config struct {
 	Addr, User, Password, Database string
 	MaxOpen, MaxIdle               int
 	Lifetime, Timeout              time.Duration
+	InterpolateParams              bool
 }
 
 func FromEnv() (Config, error) {
@@ -55,6 +56,12 @@ func Open(ctx context.Context, cfg Config) (*sql.DB, error) {
 	dsn.Net, dsn.Addr = "tcp", cfg.Addr
 	dsn.User, dsn.Passwd, dsn.DBName = cfg.User, cfg.Password, cfg.Database
 	dsn.Timeout, dsn.ReadTimeout, dsn.WriteTimeout = cfg.Timeout, cfg.Timeout, cfg.Timeout
+	if cfg.InterpolateParams {
+		dsn.InterpolateParams = true
+		if err := dsn.Apply(driver.Charset("utf8mb4", "utf8mb4_0900_ai_ci")); err != nil {
+			return nil, err
+		}
+	}
 	connector, err := driver.NewConnector(dsn)
 	if err != nil {
 		return nil, fmt.Errorf("configure MySQL: %w", err)

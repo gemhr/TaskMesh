@@ -4,6 +4,75 @@
 
 package mysqlquery
 
+import (
+	"database/sql"
+	"encoding/json"
+	"time"
+)
+
+type ExecutionAttempt struct {
+	ID                   int64
+	ExecutionUnitID      int64
+	AttemptNo            int32
+	ExecutorID           string
+	ExecutorSessionEpoch int64
+	Status               string
+}
+
+type ExecutionUnit struct {
+	ID               int64
+	JobID            int64
+	BatchNo          int32
+	PlanKey          int32
+	Kind             string
+	Status           string
+	CurrentAttemptID sql.NullInt64
+}
+
+type ExecutorNode struct {
+	ID           string
+	SessionEpoch int64
+	LeaseUntil   time.Time
+	Capabilities string
+}
+
+type Job struct {
+	ID            int64
+	CallerScope   []byte
+	RequestKey    []byte
+	RequestDigest string
+	Status        string
+	StopReason    sql.NullString
+	GeneratedAt   sql.NullTime
+}
+
+type JobBatch struct {
+	JobID           int64
+	BatchNo         int32
+	RangeStart      int32
+	RangeEnd        int32
+	Status          string
+	Owner           sql.NullString
+	ClaimGeneration int64
+	LeaseUntil      sql.NullTime
+}
+
+type Manifest struct {
+	JobID     int64
+	Digest    string
+	Snapshot  json.RawMessage
+	ItemCount int32
+	BatchSize int32
+}
+
+type OutboxEvent struct {
+	MessageID   string
+	AttemptID   int64
+	CommandKind string
+	Envelope    json.RawMessage
+	Status      string
+}
+
 type Wp2SmokeRecord struct {
 	ID      string
 	Payload []byte
