@@ -62,6 +62,7 @@ services:
     environment:
       <<: *mysql-client
       TASKMESH_HTTP_ADDR: 0.0.0.0:8080
+      TASKMESH_JOB_READ_TOKEN: ${TASKMESH_JOB_READ_TOKEN:-}
     depends_on:
       mysql:
         condition: service_healthy

@@ -1,0 +1,184 @@
+package aggregation
+
+import (
+	"context"
+	"database/sql"
+	"encoding/hex"
+	"errors"
+)
+
+type Query struct{ db *sql.DB }
+
+func New(db *sql.DB) *Query { return &Query{db: db} }
+
+type Progress struct {
+	JobID              int64  `json:"job_id"`
+	Status             string `json:"status"`
+	StopReason         string `json:"stop_reason,omitempty"`
+	ManifestPublished  bool   `json:"manifest_published"`
+	Planned            int64  `json:"planned"`
+	Generated          int64  `json:"generated"`
+	BatchesDone        int64  `json:"batches_done"`
+	BatchesFailed      int64  `json:"batches_failed"`
+	BatchesDisposed    int64  `json:"batches_disposed"`
+	GenerationComplete bool   `json:"generation_complete"`
+	PlanningClosed     bool   `json:"planning_closed"`
+	ExecutionSettled   bool   `json:"execution_settled"`
+	Waiting            int64  `json:"waiting"`
+	Running            int64  `json:"running"`
+	Authorized         int64  `json:"authorized"`
+	SettledResults     int64  `json:"settled_results"`
+	Success            int64  `json:"success"`
+	Failed             int64  `json:"failed"`
+	Cancelled          int64  `json:"cancelled"`
+	NotRun             int64  `json:"not_run"`
+	Unresolved         int64  `json:"unresolved"`
+	SafetyPending      int64  `json:"safety_pending"`
+}
+
+const jobFacts = `
+ SELECT j.id,j.status,COALESCE(j.stop_reason,''),m.job_id IS NOT NULL,
+ COALESCE(m.item_count,0),COALESCE(m.batch_size,0),j.generated_at IS NOT NULL
+ FROM jobs j LEFT JOIN manifests m ON m.job_id=j.id WHERE j.id=?`
+
+const batchFacts = `
+ SELECT COUNT(*),COALESCE(SUM(status='DONE'),0),COALESCE(SUM(status='FAILED'),0),
+ COALESCE(SUM(status IN ('DONE','FAILED','ABORTED','CANCELLED')),0)
+ FROM job_batches WHERE job_id=?`
+
+const unitSafety = `u.kind<>'INDEPENDENT' OR u.status NOT IN ('COMPLETED','FAILED','CANCELLED','SKIPPED') OR EXISTS(
+  SELECT 1 FROM execution_attempts prior LEFT JOIN execution_start_grants g ON g.attempt_id=prior.id
+  WHERE prior.execution_unit_id=u.id AND (prior.status<>'REVOKED' OR g.attempt_id IS NOT NULL))`
+
+const unitFacts = `
+ SELECT COUNT(*),
+ COALESCE(SUM(r.attempt_id IS NULL AND (u.status='PLANNED' OR
+  (u.status='DISPATCHED' AND COALESCE(a.status,'') IN ('','ASSIGNED','RECEIVED')))),0),
+ COALESCE(SUM(r.attempt_id IS NULL AND (u.status IN ('DISPATCHED','RUNNING') AND a.status='RUNNING')),0),
+ COALESCE(SUM(r.attempt_id IS NULL AND u.status IN ('DISPATCHED','RUNNING') AND a.status='AUTHORIZED'),0),
+ COUNT(r.attempt_id),
+ COALESCE(SUM(r.attempt_id IS NOT NULL AND JSON_UNQUOTE(JSON_EXTRACT(CAST(r.result_body AS CHAR),'$.Outcome'))='SUCCESS'),0),
+ COALESCE(SUM(r.attempt_id IS NOT NULL AND r.conclusion='CANCELLED'),0),
+ COALESCE(SUM(u.status IN ('SKIPPED','CANCELLED') AND NOT EXISTS(
+  SELECT 1 FROM execution_attempts prior WHERE prior.execution_unit_id=u.id AND prior.status<>'REVOKED')
+  AND NOT EXISTS(SELECT 1 FROM execution_attempts prior JOIN execution_start_grants g ON g.attempt_id=prior.id WHERE prior.execution_unit_id=u.id)),0),
+ COALESCE(SUM(` + unitSafety + `),0)
+ FROM execution_units u
+ LEFT JOIN execution_attempts a ON a.id=u.current_attempt_id AND a.execution_unit_id=u.id
+ LEFT JOIN execution_reports r ON r.attempt_id=a.id AND r.report_seq=1
+ WHERE u.job_id=?`
+
+func (q *Query) Progress(ctx context.Context, id int64) (Progress, error) {
+	var p Progress
+	tx, err := q.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return p, err
+	}
+	defer tx.Rollback()
+	var batchSize, batches int64
+	var generatedMark bool
+	if err = tx.QueryRowContext(ctx, jobFacts, id).Scan(&p.JobID, &p.Status, &p.StopReason, &p.ManifestPublished, &p.Planned, &batchSize, &generatedMark); err != nil {
+		return p, err
+	}
+	if err = tx.QueryRowContext(ctx, batchFacts, id).Scan(&batches, &p.BatchesDone, &p.BatchesFailed, &p.BatchesDisposed); err != nil {
+		return p, err
+	}
+	if err = tx.QueryRowContext(ctx, unitFacts, id).Scan(&p.Generated, &p.Waiting, &p.Running, &p.Authorized, &p.SettledResults, &p.Success, &p.Cancelled, &p.NotRun, &p.SafetyPending); err != nil {
+		return p, err
+	}
+	p.Failed = p.SettledResults - p.Success - p.Cancelled
+	p.Unresolved = p.Generated - p.SettledResults - p.NotRun
+	if p.ManifestPublished && batchSize > 0 {
+		expected := (p.Planned + batchSize - 1) / batchSize
+		p.GenerationComplete = generatedMark && batches == expected && p.BatchesDone == expected && p.Generated == p.Planned
+		p.PlanningClosed = batches == expected && p.BatchesDisposed == expected
+	}
+	// 尚无 T10 中心证据生产者。保守门禁只认可从未获得执行资格的已处置工作。
+	p.ExecutionSettled = p.SafetyPending == 0
+	return p, tx.Commit()
+}
+
+type Unit struct {
+	UnitID           int64  `json:"unit_id"`
+	PlanKey          int    `json:"plan_key"`
+	Status           string `json:"status"`
+	CurrentAttemptID *int64 `json:"current_attempt_id,omitempty"`
+	AttemptID        *int64 `json:"attempt_id,omitempty"`
+	AttemptStatus    string `json:"attempt_status,omitempty"`
+	Outcome          string `json:"outcome,omitempty"`
+	ReportDigest     string `json:"report_sha256,omitempty"`
+	SafetyPending    bool   `json:"safety_pending"`
+}
+
+type Page struct {
+	Items     []Unit `json:"items"`
+	NextAfter *int64 `json:"next_after,omitempty"`
+}
+
+var ErrPage = errors.New("invalid job page")
+
+const unitPage = `
+ SELECT u.id,u.plan_key,u.status,u.current_attempt_id,a.id,COALESCE(a.status,''),
+ COALESCE(JSON_UNQUOTE(JSON_EXTRACT(CAST(r.result_body AS CHAR),'$.Outcome')),''),r.digest,` + unitSafety + `
+ FROM execution_units u LEFT JOIN execution_attempts a ON a.id=u.current_attempt_id AND a.execution_unit_id=u.id
+ LEFT JOIN execution_reports r ON r.attempt_id=a.id AND r.report_seq=1
+ WHERE u.job_id=? AND u.plan_key>? AND (?=FALSE OR r.attempt_id IS NOT NULL) ORDER BY u.plan_key LIMIT ?`
+
+const attemptPage = `
+ SELECT u.id,u.plan_key,u.status,u.current_attempt_id,a.id,a.status,
+ COALESCE(JSON_UNQUOTE(JSON_EXTRACT(CAST(r.result_body AS CHAR),'$.Outcome')),''),r.digest,` + unitSafety + `
+ FROM execution_attempts a JOIN execution_units u ON u.id=a.execution_unit_id
+ LEFT JOIN execution_reports r ON r.attempt_id=a.id AND r.report_seq=1
+ WHERE u.job_id=? AND u.id=? AND a.id>? ORDER BY a.id LIMIT ?`
+
+// Units projects at most one result per planned Unit; after is the immutable Plan Key.
+func (q *Query) Units(ctx context.Context, job, after int64, limit int) (Page, error) {
+	if job < 1 || after < -1 || limit < 1 || limit > 200 {
+		return Page{}, ErrPage
+	}
+	return q.page(ctx, limit, false, unitPage, job, after, false, limit+1)
+}
+
+// Attempts lists historical and current attempts of one Unit, by Attempt ID.
+func (q *Query) Results(ctx context.Context, job, after int64, limit int) (Page, error) {
+	if job < 1 || after < -1 || limit < 1 || limit > 200 {
+		return Page{}, ErrPage
+	}
+	return q.page(ctx, limit, false, unitPage, job, after, true, limit+1)
+}
+
+func (q *Query) Attempts(ctx context.Context, job, unit, after int64, limit int) (Page, error) {
+	if job < 1 || unit < 1 || after < 0 || limit < 1 || limit > 200 {
+		return Page{}, ErrPage
+	}
+	return q.page(ctx, limit, true, attemptPage, job, unit, after, limit+1)
+}
+
+func (q *Query) page(ctx context.Context, limit int, history bool, query string, args ...any) (Page, error) {
+	p := Page{Items: make([]Unit, 0, limit)}
+	rows, err := q.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return p, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var u Unit
+		var digest []byte
+		if err = rows.Scan(&u.UnitID, &u.PlanKey, &u.Status, &u.CurrentAttemptID, &u.AttemptID, &u.AttemptStatus, &u.Outcome, &digest, &u.SafetyPending); err != nil {
+			return p, err
+		}
+		if len(p.Items) == limit {
+			last := p.Items[len(p.Items)-1]
+			if history {
+				p.NextAfter = last.AttemptID
+			} else {
+				cursor := int64(last.PlanKey)
+				p.NextAfter = &cursor
+			}
+			break
+		}
+		u.ReportDigest = hex.EncodeToString(digest)
+		p.Items = append(p.Items, u)
+	}
+	return p, rows.Err()
+}

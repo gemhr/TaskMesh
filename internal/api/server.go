@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 
 	"github.com/gemhr/TaskMesh/internal/config"
+	"github.com/gemhr/TaskMesh/internal/controller/aggregation"
 	"github.com/gemhr/TaskMesh/internal/platform/mysql"
 	"github.com/gin-gonic/gin"
 )
@@ -20,6 +21,11 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	var ready atomic.Bool
 	scope := "http"
 	var ping func(context.Context) error
+	var query *aggregation.Query
+	token := os.Getenv("TASKMESH_JOB_READ_TOKEN")
+	if token != "" && len(token) < 32 {
+		return errors.New("TASKMESH_JOB_READ_TOKEN requires at least 32 bytes")
+	}
 	if os.Getenv("TASKMESH_MYSQL_ADDR") != "" {
 		mysqlCfg, err := mysql.FromEnv()
 		if err != nil {
@@ -30,11 +36,18 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 			return err
 		}
 		defer db.Close()
+		if token != "" {
+			query = aggregation.New(db)
+		}
 		scope = "http+mysql"
 		ping = func(ctx context.Context) error { return mysql.Ping(ctx, db, mysqlCfg.Timeout) }
 	}
+	router := routes(&ready, log, scope, ping)
+	if query != nil {
+		jobRoutes(router, query, token)
+	}
 	server := &http.Server{
-		Handler:           routes(&ready, log, scope, ping),
+		Handler:           router,
 		ReadHeaderTimeout: cfg.ReadHeaderTimeout,
 	}
 	listener, err := net.Listen("tcp", cfg.Addr)
@@ -66,7 +79,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	}
 }
 
-func routes(ready *atomic.Bool, log *slog.Logger, scope string, ping func(context.Context) error) http.Handler {
+func routes(ready *atomic.Bool, log *slog.Logger, scope string, ping func(context.Context) error) *gin.Engine {
 	router := gin.New()
 	router.Use(gin.CustomRecoveryWithWriter(nil, func(c *gin.Context, recovered any) {
 		log.Error("http_panic", "error", recovered)

@@ -8,6 +8,7 @@ service ExecutorControl {
   rpc RecordReceipt(CommandReceipt) returns (ReceiptDecision);
   rpc ReconcileExecution(CommandReceipt) returns (ReceiptDecision);
   rpc AuthorizeStart(AuthorizeStartRequest) returns (StartGrant);
+  rpc ReportExecution(ReportExecutionRequest) returns (ReportExecutionReceipt);
 }
 
 message RegisterExecutorRequest {
@@ -72,4 +73,38 @@ message StartGrant {
   string request_id = 1;
   string launch_id = 2;
   int64 remaining_ms = 3;
+}
+
+message ExecutionReport {
+  uint32 protocol_version = 1;
+  int64 job_id = 2;
+  int64 execution_unit_id = 3;
+  int64 attempt_id = 4;
+  int64 report_seq = 5;
+  int64 final_seq = 6;
+  string message_id = 7;
+  string executor_id = 8;
+  string volume_id = 9;
+  int64 original_epoch = 10;
+  string launch_id = 11;
+  string original_instance_id = 12;
+  bytes command_sha256 = 13;
+  bytes result_body = 14;
+  bytes result_sha256 = 15;
+  int64 started_us = 16;
+  string stop_reason = 17;
+}
+
+message ReportExecutionRequest {
+  SessionIdentity session = 1;
+  ExecutionReport report = 2;
+  bytes report_sha256 = 3;
+}
+
+message ReportExecutionReceipt {
+  int64 attempt_id = 1;
+  int64 report_seq = 2;
+  bytes report_sha256 = 3;
+  string conclusion = 4;
+  bool replayed = 5;
 }

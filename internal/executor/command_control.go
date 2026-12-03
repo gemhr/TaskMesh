@@ -66,7 +66,7 @@ func (c *CommandControl) RegisterReceipt(ctx context.Context, x journal.Receipt)
 	if err != nil {
 		return err
 	}
-	if historical && (x.State == "REPORT_PENDING" || x.State == "UNCERTAIN") {
+	if historical && (x.State == "REPORT_PENDING" || x.State == "UNCERTAIN" || x.State == "DONE") {
 		if decision.GetKind() != pb.ReceiptDecision_OBSERVE_ONLY {
 			return status.Error(codes.DataLoss, "historical execution is missing its center launch grant")
 		}

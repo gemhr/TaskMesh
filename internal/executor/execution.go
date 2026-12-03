@@ -57,6 +57,13 @@ func (c *CommandControl) execute(ctx context.Context, cfg executionConfig, log *
 	defer func() { stop(); close(in); workers.Wait() }()
 	var cursor int64
 	for work.Err() == nil {
+		backlog, _, err := c.journal.ReportBacklog(work)
+		if err != nil || backlog >= maxPendingResults {
+			if !waitSession(work, time.Second) {
+				return
+			}
+			continue
+		}
 		batch, err := c.journal.RegisteredCandidates(work, c.identity.SessionEpoch, cursor, cfg.slots)
 		if err != nil && work.Err() == nil {
 			log.Warn("execution_scan_failed", "error", err)

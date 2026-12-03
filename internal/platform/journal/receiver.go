@@ -39,8 +39,8 @@ type Config struct {
 }
 
 type Receiver struct {
-	db                   *sql.DB
-	executorID, volumeID string
+	db                         *sql.DB
+	executorID, volumeID, path string
 }
 
 const schemaV1 = `
@@ -80,7 +80,7 @@ func OpenReceiver(ctx context.Context, cfg Config) (*Receiver, error) {
 	if err != nil {
 		return nil, classify(err)
 	}
-	r := &Receiver{db: db, executorID: cfg.ExecutorID}
+	r := &Receiver{db: db, executorID: cfg.ExecutorID, path: cfg.Path}
 	if err = r.migrate(ctx); err != nil {
 		db.Close()
 		return nil, classify(err)
@@ -98,7 +98,7 @@ func (r *Receiver) migrate(ctx context.Context) error {
 	if err = tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	if version > 3 || version < 0 {
+	if version > 4 || version < 0 {
 		return fmt.Errorf("不支持的 Journal schema 版本 %d", version)
 	}
 	if version == 0 {
@@ -123,6 +123,11 @@ func (r *Receiver) migrate(ctx context.Context) error {
 	}
 	if version < 3 {
 		if _, err = tx.ExecContext(ctx, schemaV3); err != nil {
+			return err
+		}
+	}
+	if version < 4 {
+		if _, err = tx.ExecContext(ctx, schemaV4); err != nil {
 			return err
 		}
 	}
@@ -367,11 +372,11 @@ func scanReceipt(row rowScanner) (Receipt, error) {
 	x.StoredAt = time.UnixMicro(micros).UTC()
 	x.Envelope, err = decode(Input{MessageID: id, Body: x.Body})
 	if err != nil {
-		return Receipt{}, err
+		return Receipt{}, errors.Join(ErrInvalidReceipt, err)
 	}
 	sum := sha256.Sum256(x.Body)
 	if !bytes.Equal(x.Digest, sum[:]) {
-		return Receipt{}, errors.New("Journal 正文摘要不符")
+		return Receipt{}, ErrInvalidReceipt
 	}
 	return x, nil
 }
@@ -402,3 +407,4 @@ func (r *Receiver) Pending(ctx context.Context, epoch, after int64, limit int) (
 	return out, classify(rows.Err())
 }
 func (r *Receiver) ExecutorID() string { return r.executorID }
+func (r *Receiver) Path() string       { return r.path }

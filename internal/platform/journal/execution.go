@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+
+	"github.com/gemhr/TaskMesh/internal/platform/result"
 )
 
 const schemaV3 = `
@@ -91,14 +93,7 @@ func (r *Receiver) ExecutionStarted(ctx context.Context, seq int64, launch strin
 	return classify(tx.Commit())
 }
 
-type ExecutionResult struct {
-	Outcome        string
-	ExitCode       int
-	EndedUS        int64
-	Stdout, Stderr string
-	Truncated      bool
-	GroupStopped   bool
-}
+type ExecutionResult = result.ExecutionResult
 
 func (r *Receiver) FinishExecution(ctx context.Context, seq int64, launch string, result ExecutionResult) error {
 	body, err := json.Marshal(result)
@@ -170,7 +165,7 @@ func (r *Receiver) NoteExecutionReconciled(ctx context.Context, seq int64, launc
 	defer tx.Rollback()
 	if err = executionChanged(tx.ExecContext(ctx, `UPDATE journal_execution SET reconcile_view='OBSERVE_ONLY'
  WHERE seq=? AND launch_id=? AND EXISTS(SELECT 1 FROM journal_receipts
- WHERE seq=? AND state IN ('REPORT_PENDING','UNCERTAIN'))`, seq, launch, seq)); err != nil {
+ WHERE seq=? AND state IN ('REPORT_PENDING','UNCERTAIN','DONE'))`, seq, launch, seq)); err != nil {
 		return err
 	}
 	if err = executionChanged(tx.ExecContext(ctx, `UPDATE journal_control SET historical=1,historical_launch_id=?
@@ -178,4 +173,11 @@ func (r *Receiver) NoteExecutionReconciled(ctx context.Context, seq int64, launc
 		return err
 	}
 	return classify(tx.Commit())
+}
+
+func (r *Receiver) ReportEvidence(ctx context.Context, seq int64) (launch, instance, stopReason string, started int64, body, digest []byte, err error) {
+	err = r.db.QueryRowContext(ctx, `SELECT e.launch_id,e.session_instance,coalesce(e.stop_reason,''),coalesce(e.started_us,0),e.result,e.result_digest
+	FROM journal_execution e JOIN journal_receipts j USING(seq) WHERE e.seq=? AND j.state='REPORT_PENDING'`, seq).
+		Scan(&launch, &instance, &stopReason, &started, &body, &digest)
+	return launch, instance, stopReason, started, body, digest, classify(err)
 }

@@ -28,6 +28,22 @@ type ExecutionReceipt struct {
 	RegisteredAt time.Time
 }
 
+type ExecutionReport struct {
+	AttemptID       int64
+	ReportSeq       int64
+	ProtocolVersion int32
+	LaunchID        string
+	Digest          []byte
+	ResultDigest    []byte
+	ResultBody      []byte
+	StartedUs       int64
+	StopReason      []byte
+	AcceptedEpoch   int64
+	OriginalEpoch   int64
+	Conclusion      string
+	AcceptedAt      time.Time
+}
+
 type ExecutionStartGrant struct {
 	AttemptID int64
 	RequestID string

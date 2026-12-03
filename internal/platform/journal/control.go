@@ -25,7 +25,7 @@ func (r *Receiver) ScanControl(ctx context.Context, epoch, after int64, limit in
 	return r.scanControl(ctx, `seq>? AND (
  (state='STORED' AND epoch<=?) OR (epoch<? AND (
  state IN ('REGISTERED','AUTHORIZED') OR
- (state IN ('REPORT_PENDING','UNCERTAIN') AND EXISTS(
+ (state IN ('REPORT_PENDING','UNCERTAIN','DONE') AND EXISTS(
  SELECT 1 FROM journal_execution e JOIN journal_control c USING(seq)
  WHERE e.seq=journal_receipts.seq AND c.historical=0
  AND c.blocked_reason IS NULL)))))`, limit, after, epoch, epoch)
@@ -102,7 +102,7 @@ func (r *Receiver) ApplyControl(ctx context.Context, x Receipt, state string, hi
 func (r *Receiver) HistoricalAck(ctx context.Context, id string) (bool, error) {
 	var allowed bool
 	err := r.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM journal_receipts j JOIN journal_control c USING(seq)
-  WHERE j.message_id=? AND c.historical=1 AND j.state IN ('VOID','UNCERTAIN','REPORT_PENDING'))`, id).Scan(&allowed)
+  WHERE j.message_id=? AND c.historical=1 AND j.state IN ('VOID','UNCERTAIN','REPORT_PENDING','DONE'))`, id).Scan(&allowed)
 	return allowed, classify(err)
 }
 

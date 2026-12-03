@@ -24,6 +24,7 @@ const (
 	ExecutorControl_RecordReceipt_FullMethodName      = "/taskmesh.control.v1.ExecutorControl/RecordReceipt"
 	ExecutorControl_ReconcileExecution_FullMethodName = "/taskmesh.control.v1.ExecutorControl/ReconcileExecution"
 	ExecutorControl_AuthorizeStart_FullMethodName     = "/taskmesh.control.v1.ExecutorControl/AuthorizeStart"
+	ExecutorControl_ReportExecution_FullMethodName    = "/taskmesh.control.v1.ExecutorControl/ReportExecution"
 )
 
 // ExecutorControlClient is the client API for ExecutorControl service.
@@ -35,6 +36,7 @@ type ExecutorControlClient interface {
 	RecordReceipt(ctx context.Context, in *CommandReceipt, opts ...grpc.CallOption) (*ReceiptDecision, error)
 	ReconcileExecution(ctx context.Context, in *CommandReceipt, opts ...grpc.CallOption) (*ReceiptDecision, error)
 	AuthorizeStart(ctx context.Context, in *AuthorizeStartRequest, opts ...grpc.CallOption) (*StartGrant, error)
+	ReportExecution(ctx context.Context, in *ReportExecutionRequest, opts ...grpc.CallOption) (*ReportExecutionReceipt, error)
 }
 
 type executorControlClient struct {
@@ -95,6 +97,16 @@ func (c *executorControlClient) AuthorizeStart(ctx context.Context, in *Authoriz
 	return out, nil
 }
 
+func (c *executorControlClient) ReportExecution(ctx context.Context, in *ReportExecutionRequest, opts ...grpc.CallOption) (*ReportExecutionReceipt, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ReportExecutionReceipt)
+	err := c.cc.Invoke(ctx, ExecutorControl_ReportExecution_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // ExecutorControlServer is the server API for ExecutorControl service.
 // All implementations must embed UnimplementedExecutorControlServer
 // for forward compatibility.
@@ -104,6 +116,7 @@ type ExecutorControlServer interface {
 	RecordReceipt(context.Context, *CommandReceipt) (*ReceiptDecision, error)
 	ReconcileExecution(context.Context, *CommandReceipt) (*ReceiptDecision, error)
 	AuthorizeStart(context.Context, *AuthorizeStartRequest) (*StartGrant, error)
+	ReportExecution(context.Context, *ReportExecutionRequest) (*ReportExecutionReceipt, error)
 	mustEmbedUnimplementedExecutorControlServer()
 }
 
@@ -128,6 +141,9 @@ func (UnimplementedExecutorControlServer) ReconcileExecution(context.Context, *C
 }
 func (UnimplementedExecutorControlServer) AuthorizeStart(context.Context, *AuthorizeStartRequest) (*StartGrant, error) {
 	return nil, status.Error(codes.Unimplemented, "method AuthorizeStart not implemented")
+}
+func (UnimplementedExecutorControlServer) ReportExecution(context.Context, *ReportExecutionRequest) (*ReportExecutionReceipt, error) {
+	return nil, status.Error(codes.Unimplemented, "method ReportExecution not implemented")
 }
 func (UnimplementedExecutorControlServer) mustEmbedUnimplementedExecutorControlServer() {}
 func (UnimplementedExecutorControlServer) testEmbeddedByValue()                         {}
@@ -240,6 +256,24 @@ func _ExecutorControl_AuthorizeStart_Handler(srv interface{}, ctx context.Contex
 	return interceptor(ctx, in, info, handler)
 }
 
+func _ExecutorControl_ReportExecution_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ReportExecutionRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ExecutorControlServer).ReportExecution(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ExecutorControl_ReportExecution_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ExecutorControlServer).ReportExecution(ctx, req.(*ReportExecutionRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // ExecutorControl_ServiceDesc is the grpc.ServiceDesc for ExecutorControl service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -266,6 +300,10 @@ var ExecutorControl_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "AuthorizeStart",
 			Handler:    _ExecutorControl_AuthorizeStart_Handler,
+		},
+		{
+			MethodName: "ReportExecution",
+			Handler:    _ExecutorControl_ReportExecution_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

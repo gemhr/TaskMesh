@@ -54,7 +54,7 @@ func TestJournalLifecycleAndEpoch(t *testing.T) {
 	must(t, r.db.QueryRow("PRAGMA foreign_keys").Scan(&foreignKeys))
 	mode, syncMode, err := r.Settings(ctx)
 	must(t, err)
-	if mode != "wal" || syncMode != 2 || version != 3 || busy != 100 || checkpoint != 1000 || foreignKeys != 1 || len(r.VolumeID()) != 32 {
+	if mode != "wal" || syncMode != 2 || version != 4 || busy != 100 || checkpoint != 1000 || foreignKeys != 1 || len(r.VolumeID()) != 32 {
 		t.Fatal(mode, syncMode, version, busy, checkpoint, foreignKeys, r.VolumeID())
 	}
 	t.Logf("Journal 实际 pragma: mode=%s sync=%d schema=%d busy_ms=%d checkpoint=%d foreign_keys=%d", mode, syncMode, version, busy, checkpoint, foreignKeys)

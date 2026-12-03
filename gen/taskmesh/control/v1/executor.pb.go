@@ -625,6 +625,314 @@ func (x *StartGrant) GetRemainingMs() int64 {
 	return 0
 }
 
+type ExecutionReport struct {
+	state              protoimpl.MessageState `protogen:"open.v1"`
+	ProtocolVersion    uint32                 `protobuf:"varint,1,opt,name=protocol_version,json=protocolVersion,proto3" json:"protocol_version,omitempty"`
+	JobId              int64                  `protobuf:"varint,2,opt,name=job_id,json=jobId,proto3" json:"job_id,omitempty"`
+	ExecutionUnitId    int64                  `protobuf:"varint,3,opt,name=execution_unit_id,json=executionUnitId,proto3" json:"execution_unit_id,omitempty"`
+	AttemptId          int64                  `protobuf:"varint,4,opt,name=attempt_id,json=attemptId,proto3" json:"attempt_id,omitempty"`
+	ReportSeq          int64                  `protobuf:"varint,5,opt,name=report_seq,json=reportSeq,proto3" json:"report_seq,omitempty"`
+	FinalSeq           int64                  `protobuf:"varint,6,opt,name=final_seq,json=finalSeq,proto3" json:"final_seq,omitempty"`
+	MessageId          string                 `protobuf:"bytes,7,opt,name=message_id,json=messageId,proto3" json:"message_id,omitempty"`
+	ExecutorId         string                 `protobuf:"bytes,8,opt,name=executor_id,json=executorId,proto3" json:"executor_id,omitempty"`
+	VolumeId           string                 `protobuf:"bytes,9,opt,name=volume_id,json=volumeId,proto3" json:"volume_id,omitempty"`
+	OriginalEpoch      int64                  `protobuf:"varint,10,opt,name=original_epoch,json=originalEpoch,proto3" json:"original_epoch,omitempty"`
+	LaunchId           string                 `protobuf:"bytes,11,opt,name=launch_id,json=launchId,proto3" json:"launch_id,omitempty"`
+	OriginalInstanceId string                 `protobuf:"bytes,12,opt,name=original_instance_id,json=originalInstanceId,proto3" json:"original_instance_id,omitempty"`
+	CommandSha256      []byte                 `protobuf:"bytes,13,opt,name=command_sha256,json=commandSha256,proto3" json:"command_sha256,omitempty"`
+	ResultBody         []byte                 `protobuf:"bytes,14,opt,name=result_body,json=resultBody,proto3" json:"result_body,omitempty"`
+	ResultSha256       []byte                 `protobuf:"bytes,15,opt,name=result_sha256,json=resultSha256,proto3" json:"result_sha256,omitempty"`
+	StartedUs          int64                  `protobuf:"varint,16,opt,name=started_us,json=startedUs,proto3" json:"started_us,omitempty"`
+	StopReason         string                 `protobuf:"bytes,17,opt,name=stop_reason,json=stopReason,proto3" json:"stop_reason,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
+}
+
+func (x *ExecutionReport) Reset() {
+	*x = ExecutionReport{}
+	mi := &file_taskmesh_control_v1_executor_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ExecutionReport) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ExecutionReport) ProtoMessage() {}
+
+func (x *ExecutionReport) ProtoReflect() protoreflect.Message {
+	mi := &file_taskmesh_control_v1_executor_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ExecutionReport.ProtoReflect.Descriptor instead.
+func (*ExecutionReport) Descriptor() ([]byte, []int) {
+	return file_taskmesh_control_v1_executor_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *ExecutionReport) GetProtocolVersion() uint32 {
+	if x != nil {
+		return x.ProtocolVersion
+	}
+	return 0
+}
+
+func (x *ExecutionReport) GetJobId() int64 {
+	if x != nil {
+		return x.JobId
+	}
+	return 0
+}
+
+func (x *ExecutionReport) GetExecutionUnitId() int64 {
+	if x != nil {
+		return x.ExecutionUnitId
+	}
+	return 0
+}
+
+func (x *ExecutionReport) GetAttemptId() int64 {
+	if x != nil {
+		return x.AttemptId
+	}
+	return 0
+}
+
+func (x *ExecutionReport) GetReportSeq() int64 {
+	if x != nil {
+		return x.ReportSeq
+	}
+	return 0
+}
+
+func (x *ExecutionReport) GetFinalSeq() int64 {
+	if x != nil {
+		return x.FinalSeq
+	}
+	return 0
+}
+
+func (x *ExecutionReport) GetMessageId() string {
+	if x != nil {
+		return x.MessageId
+	}
+	return ""
+}
+
+func (x *ExecutionReport) GetExecutorId() string {
+	if x != nil {
+		return x.ExecutorId
+	}
+	return ""
+}
+
+func (x *ExecutionReport) GetVolumeId() string {
+	if x != nil {
+		return x.VolumeId
+	}
+	return ""
+}
+
+func (x *ExecutionReport) GetOriginalEpoch() int64 {
+	if x != nil {
+		return x.OriginalEpoch
+	}
+	return 0
+}
+
+func (x *ExecutionReport) GetLaunchId() string {
+	if x != nil {
+		return x.LaunchId
+	}
+	return ""
+}
+
+func (x *ExecutionReport) GetOriginalInstanceId() string {
+	if x != nil {
+		return x.OriginalInstanceId
+	}
+	return ""
+}
+
+func (x *ExecutionReport) GetCommandSha256() []byte {
+	if x != nil {
+		return x.CommandSha256
+	}
+	return nil
+}
+
+func (x *ExecutionReport) GetResultBody() []byte {
+	if x != nil {
+		return x.ResultBody
+	}
+	return nil
+}
+
+func (x *ExecutionReport) GetResultSha256() []byte {
+	if x != nil {
+		return x.ResultSha256
+	}
+	return nil
+}
+
+func (x *ExecutionReport) GetStartedUs() int64 {
+	if x != nil {
+		return x.StartedUs
+	}
+	return 0
+}
+
+func (x *ExecutionReport) GetStopReason() string {
+	if x != nil {
+		return x.StopReason
+	}
+	return ""
+}
+
+type ReportExecutionRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Session       *SessionIdentity       `protobuf:"bytes,1,opt,name=session,proto3" json:"session,omitempty"`
+	Report        *ExecutionReport       `protobuf:"bytes,2,opt,name=report,proto3" json:"report,omitempty"`
+	ReportSha256  []byte                 `protobuf:"bytes,3,opt,name=report_sha256,json=reportSha256,proto3" json:"report_sha256,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ReportExecutionRequest) Reset() {
+	*x = ReportExecutionRequest{}
+	mi := &file_taskmesh_control_v1_executor_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReportExecutionRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReportExecutionRequest) ProtoMessage() {}
+
+func (x *ReportExecutionRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_taskmesh_control_v1_executor_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ReportExecutionRequest.ProtoReflect.Descriptor instead.
+func (*ReportExecutionRequest) Descriptor() ([]byte, []int) {
+	return file_taskmesh_control_v1_executor_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *ReportExecutionRequest) GetSession() *SessionIdentity {
+	if x != nil {
+		return x.Session
+	}
+	return nil
+}
+
+func (x *ReportExecutionRequest) GetReport() *ExecutionReport {
+	if x != nil {
+		return x.Report
+	}
+	return nil
+}
+
+func (x *ReportExecutionRequest) GetReportSha256() []byte {
+	if x != nil {
+		return x.ReportSha256
+	}
+	return nil
+}
+
+type ReportExecutionReceipt struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	AttemptId     int64                  `protobuf:"varint,1,opt,name=attempt_id,json=attemptId,proto3" json:"attempt_id,omitempty"`
+	ReportSeq     int64                  `protobuf:"varint,2,opt,name=report_seq,json=reportSeq,proto3" json:"report_seq,omitempty"`
+	ReportSha256  []byte                 `protobuf:"bytes,3,opt,name=report_sha256,json=reportSha256,proto3" json:"report_sha256,omitempty"`
+	Conclusion    string                 `protobuf:"bytes,4,opt,name=conclusion,proto3" json:"conclusion,omitempty"`
+	Replayed      bool                   `protobuf:"varint,5,opt,name=replayed,proto3" json:"replayed,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ReportExecutionReceipt) Reset() {
+	*x = ReportExecutionReceipt{}
+	mi := &file_taskmesh_control_v1_executor_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReportExecutionReceipt) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReportExecutionReceipt) ProtoMessage() {}
+
+func (x *ReportExecutionReceipt) ProtoReflect() protoreflect.Message {
+	mi := &file_taskmesh_control_v1_executor_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ReportExecutionReceipt.ProtoReflect.Descriptor instead.
+func (*ReportExecutionReceipt) Descriptor() ([]byte, []int) {
+	return file_taskmesh_control_v1_executor_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *ReportExecutionReceipt) GetAttemptId() int64 {
+	if x != nil {
+		return x.AttemptId
+	}
+	return 0
+}
+
+func (x *ReportExecutionReceipt) GetReportSeq() int64 {
+	if x != nil {
+		return x.ReportSeq
+	}
+	return 0
+}
+
+func (x *ReportExecutionReceipt) GetReportSha256() []byte {
+	if x != nil {
+		return x.ReportSha256
+	}
+	return nil
+}
+
+func (x *ReportExecutionReceipt) GetConclusion() string {
+	if x != nil {
+		return x.Conclusion
+	}
+	return ""
+}
+
+func (x *ReportExecutionReceipt) GetReplayed() bool {
+	if x != nil {
+		return x.Replayed
+	}
+	return false
+}
+
 var File_taskmesh_control_v1_executor_proto protoreflect.FileDescriptor
 
 const file_taskmesh_control_v1_executor_proto_rawDesc = "" +
@@ -697,13 +1005,54 @@ const file_taskmesh_control_v1_executor_proto_rawDesc = "" +
 	"\n" +
 	"request_id\x18\x01 \x01(\tR\trequestId\x12\x1b\n" +
 	"\tlaunch_id\x18\x02 \x01(\tR\blaunchId\x12!\n" +
-	"\fremaining_ms\x18\x03 \x01(\x03R\vremainingMs2\xef\x03\n" +
+	"\fremaining_ms\x18\x03 \x01(\x03R\vremainingMs\"\xda\x04\n" +
+	"\x0fExecutionReport\x12)\n" +
+	"\x10protocol_version\x18\x01 \x01(\rR\x0fprotocolVersion\x12\x15\n" +
+	"\x06job_id\x18\x02 \x01(\x03R\x05jobId\x12*\n" +
+	"\x11execution_unit_id\x18\x03 \x01(\x03R\x0fexecutionUnitId\x12\x1d\n" +
+	"\n" +
+	"attempt_id\x18\x04 \x01(\x03R\tattemptId\x12\x1d\n" +
+	"\n" +
+	"report_seq\x18\x05 \x01(\x03R\treportSeq\x12\x1b\n" +
+	"\tfinal_seq\x18\x06 \x01(\x03R\bfinalSeq\x12\x1d\n" +
+	"\n" +
+	"message_id\x18\a \x01(\tR\tmessageId\x12\x1f\n" +
+	"\vexecutor_id\x18\b \x01(\tR\n" +
+	"executorId\x12\x1b\n" +
+	"\tvolume_id\x18\t \x01(\tR\bvolumeId\x12%\n" +
+	"\x0eoriginal_epoch\x18\n" +
+	" \x01(\x03R\roriginalEpoch\x12\x1b\n" +
+	"\tlaunch_id\x18\v \x01(\tR\blaunchId\x120\n" +
+	"\x14original_instance_id\x18\f \x01(\tR\x12originalInstanceId\x12%\n" +
+	"\x0ecommand_sha256\x18\r \x01(\fR\rcommandSha256\x12\x1f\n" +
+	"\vresult_body\x18\x0e \x01(\fR\n" +
+	"resultBody\x12#\n" +
+	"\rresult_sha256\x18\x0f \x01(\fR\fresultSha256\x12\x1d\n" +
+	"\n" +
+	"started_us\x18\x10 \x01(\x03R\tstartedUs\x12\x1f\n" +
+	"\vstop_reason\x18\x11 \x01(\tR\n" +
+	"stopReason\"\xbb\x01\n" +
+	"\x16ReportExecutionRequest\x12>\n" +
+	"\asession\x18\x01 \x01(\v2$.taskmesh.control.v1.SessionIdentityR\asession\x12<\n" +
+	"\x06report\x18\x02 \x01(\v2$.taskmesh.control.v1.ExecutionReportR\x06report\x12#\n" +
+	"\rreport_sha256\x18\x03 \x01(\fR\freportSha256\"\xb7\x01\n" +
+	"\x16ReportExecutionReceipt\x12\x1d\n" +
+	"\n" +
+	"attempt_id\x18\x01 \x01(\x03R\tattemptId\x12\x1d\n" +
+	"\n" +
+	"report_seq\x18\x02 \x01(\x03R\treportSeq\x12#\n" +
+	"\rreport_sha256\x18\x03 \x01(\fR\freportSha256\x12\x1e\n" +
+	"\n" +
+	"conclusion\x18\x04 \x01(\tR\n" +
+	"conclusion\x12\x1a\n" +
+	"\breplayed\x18\x05 \x01(\bR\breplayed2\xdc\x04\n" +
 	"\x0fExecutorControl\x12f\n" +
 	"\x10RegisterExecutor\x12,.taskmesh.control.v1.RegisterExecutorRequest\x1a$.taskmesh.control.v1.ExecutorSession\x12X\n" +
 	"\tHeartbeat\x12%.taskmesh.control.v1.HeartbeatRequest\x1a$.taskmesh.control.v1.ExecutorSession\x12Z\n" +
 	"\rRecordReceipt\x12#.taskmesh.control.v1.CommandReceipt\x1a$.taskmesh.control.v1.ReceiptDecision\x12_\n" +
 	"\x12ReconcileExecution\x12#.taskmesh.control.v1.CommandReceipt\x1a$.taskmesh.control.v1.ReceiptDecision\x12]\n" +
-	"\x0eAuthorizeStart\x12*.taskmesh.control.v1.AuthorizeStartRequest\x1a\x1f.taskmesh.control.v1.StartGrantB3Z1github.com/gemhr/TaskMesh/gen/taskmesh/control/v1b\x06proto3"
+	"\x0eAuthorizeStart\x12*.taskmesh.control.v1.AuthorizeStartRequest\x1a\x1f.taskmesh.control.v1.StartGrant\x12k\n" +
+	"\x0fReportExecution\x12+.taskmesh.control.v1.ReportExecutionRequest\x1a+.taskmesh.control.v1.ReportExecutionReceiptB3Z1github.com/gemhr/TaskMesh/gen/taskmesh/control/v1b\x06proto3"
 
 var (
 	file_taskmesh_control_v1_executor_proto_rawDescOnce sync.Once
@@ -718,7 +1067,7 @@ func file_taskmesh_control_v1_executor_proto_rawDescGZIP() []byte {
 }
 
 var file_taskmesh_control_v1_executor_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_taskmesh_control_v1_executor_proto_msgTypes = make([]protoimpl.MessageInfo, 8)
+var file_taskmesh_control_v1_executor_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
 var file_taskmesh_control_v1_executor_proto_goTypes = []any{
 	(ReceiptDecision_Kind)(0),       // 0: taskmesh.control.v1.ReceiptDecision.Kind
 	(*RegisterExecutorRequest)(nil), // 1: taskmesh.control.v1.RegisterExecutorRequest
@@ -729,26 +1078,33 @@ var file_taskmesh_control_v1_executor_proto_goTypes = []any{
 	(*ReceiptDecision)(nil),         // 6: taskmesh.control.v1.ReceiptDecision
 	(*AuthorizeStartRequest)(nil),   // 7: taskmesh.control.v1.AuthorizeStartRequest
 	(*StartGrant)(nil),              // 8: taskmesh.control.v1.StartGrant
+	(*ExecutionReport)(nil),         // 9: taskmesh.control.v1.ExecutionReport
+	(*ReportExecutionRequest)(nil),  // 10: taskmesh.control.v1.ReportExecutionRequest
+	(*ReportExecutionReceipt)(nil),  // 11: taskmesh.control.v1.ReportExecutionReceipt
 }
 var file_taskmesh_control_v1_executor_proto_depIdxs = []int32{
-	4, // 0: taskmesh.control.v1.CommandReceipt.session:type_name -> taskmesh.control.v1.SessionIdentity
-	0, // 1: taskmesh.control.v1.ReceiptDecision.kind:type_name -> taskmesh.control.v1.ReceiptDecision.Kind
-	5, // 2: taskmesh.control.v1.AuthorizeStartRequest.receipt:type_name -> taskmesh.control.v1.CommandReceipt
-	1, // 3: taskmesh.control.v1.ExecutorControl.RegisterExecutor:input_type -> taskmesh.control.v1.RegisterExecutorRequest
-	2, // 4: taskmesh.control.v1.ExecutorControl.Heartbeat:input_type -> taskmesh.control.v1.HeartbeatRequest
-	5, // 5: taskmesh.control.v1.ExecutorControl.RecordReceipt:input_type -> taskmesh.control.v1.CommandReceipt
-	5, // 6: taskmesh.control.v1.ExecutorControl.ReconcileExecution:input_type -> taskmesh.control.v1.CommandReceipt
-	7, // 7: taskmesh.control.v1.ExecutorControl.AuthorizeStart:input_type -> taskmesh.control.v1.AuthorizeStartRequest
-	3, // 8: taskmesh.control.v1.ExecutorControl.RegisterExecutor:output_type -> taskmesh.control.v1.ExecutorSession
-	3, // 9: taskmesh.control.v1.ExecutorControl.Heartbeat:output_type -> taskmesh.control.v1.ExecutorSession
-	6, // 10: taskmesh.control.v1.ExecutorControl.RecordReceipt:output_type -> taskmesh.control.v1.ReceiptDecision
-	6, // 11: taskmesh.control.v1.ExecutorControl.ReconcileExecution:output_type -> taskmesh.control.v1.ReceiptDecision
-	8, // 12: taskmesh.control.v1.ExecutorControl.AuthorizeStart:output_type -> taskmesh.control.v1.StartGrant
-	8, // [8:13] is the sub-list for method output_type
-	3, // [3:8] is the sub-list for method input_type
-	3, // [3:3] is the sub-list for extension type_name
-	3, // [3:3] is the sub-list for extension extendee
-	0, // [0:3] is the sub-list for field type_name
+	4,  // 0: taskmesh.control.v1.CommandReceipt.session:type_name -> taskmesh.control.v1.SessionIdentity
+	0,  // 1: taskmesh.control.v1.ReceiptDecision.kind:type_name -> taskmesh.control.v1.ReceiptDecision.Kind
+	5,  // 2: taskmesh.control.v1.AuthorizeStartRequest.receipt:type_name -> taskmesh.control.v1.CommandReceipt
+	4,  // 3: taskmesh.control.v1.ReportExecutionRequest.session:type_name -> taskmesh.control.v1.SessionIdentity
+	9,  // 4: taskmesh.control.v1.ReportExecutionRequest.report:type_name -> taskmesh.control.v1.ExecutionReport
+	1,  // 5: taskmesh.control.v1.ExecutorControl.RegisterExecutor:input_type -> taskmesh.control.v1.RegisterExecutorRequest
+	2,  // 6: taskmesh.control.v1.ExecutorControl.Heartbeat:input_type -> taskmesh.control.v1.HeartbeatRequest
+	5,  // 7: taskmesh.control.v1.ExecutorControl.RecordReceipt:input_type -> taskmesh.control.v1.CommandReceipt
+	5,  // 8: taskmesh.control.v1.ExecutorControl.ReconcileExecution:input_type -> taskmesh.control.v1.CommandReceipt
+	7,  // 9: taskmesh.control.v1.ExecutorControl.AuthorizeStart:input_type -> taskmesh.control.v1.AuthorizeStartRequest
+	10, // 10: taskmesh.control.v1.ExecutorControl.ReportExecution:input_type -> taskmesh.control.v1.ReportExecutionRequest
+	3,  // 11: taskmesh.control.v1.ExecutorControl.RegisterExecutor:output_type -> taskmesh.control.v1.ExecutorSession
+	3,  // 12: taskmesh.control.v1.ExecutorControl.Heartbeat:output_type -> taskmesh.control.v1.ExecutorSession
+	6,  // 13: taskmesh.control.v1.ExecutorControl.RecordReceipt:output_type -> taskmesh.control.v1.ReceiptDecision
+	6,  // 14: taskmesh.control.v1.ExecutorControl.ReconcileExecution:output_type -> taskmesh.control.v1.ReceiptDecision
+	8,  // 15: taskmesh.control.v1.ExecutorControl.AuthorizeStart:output_type -> taskmesh.control.v1.StartGrant
+	11, // 16: taskmesh.control.v1.ExecutorControl.ReportExecution:output_type -> taskmesh.control.v1.ReportExecutionReceipt
+	11, // [11:17] is the sub-list for method output_type
+	5,  // [5:11] is the sub-list for method input_type
+	5,  // [5:5] is the sub-list for extension type_name
+	5,  // [5:5] is the sub-list for extension extendee
+	0,  // [0:5] is the sub-list for field type_name
 }
 
 func init() { file_taskmesh_control_v1_executor_proto_init() }
@@ -762,7 +1118,7 @@ func file_taskmesh_control_v1_executor_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_taskmesh_control_v1_executor_proto_rawDesc), len(file_taskmesh_control_v1_executor_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   8,
+			NumMessages:   11,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

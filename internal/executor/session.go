@@ -61,9 +61,14 @@ func runRegistered(ctx context.Context, target, id string, r *journal.Receiver, 
 	} else {
 		close(executionDone)
 	}
+	reportDone := make(chan struct{})
+	go func() {
+		defer close(reportDone)
+		manager.reportResults(controlCtx, defaultReportWorkers, &reporterStats{}, log, revoke)
+	}()
 	scanDone := make(chan struct{})
 	go func() { defer close(scanDone); manager.scan(controlCtx, log) }()
-	defer func() { stopOnLoss(); stopControl(); <-scanDone; <-executionDone }()
+	defer func() { stopOnLoss(); stopControl(); <-scanDone; <-executionDone; <-reportDone }()
 	go func() {
 		for {
 			err := c.RunAuthorized(ctx, authority)
