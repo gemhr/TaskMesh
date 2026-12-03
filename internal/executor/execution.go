@@ -1,0 +1,201 @@
+package executor
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sync"
+	"time"
+
+	pb "github.com/gemhr/TaskMesh/gen/taskmesh/control/v1"
+	"github.com/gemhr/TaskMesh/internal/platform/journal"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+)
+
+func (c *CommandControl) execute(ctx context.Context, cfg executionConfig, log *slog.Logger) {
+	if err := c.journal.RecoverExecutions(ctx); err != nil {
+		log.Error("execution_recovery_failed", "error", err)
+		return
+	}
+	uncertain, err := c.journal.HasUncertainExecution(ctx)
+	if err != nil || uncertain {
+		log.Warn("execution_quarantined", "uncertain", uncertain, "error", err)
+		if uncertain {
+			c.reconcileUncertain(ctx, log)
+		}
+		return
+	}
+	work, stop := context.WithCancel(ctx)
+	type candidate struct {
+		receipt journal.Receipt
+		spec    runSpec
+	}
+	in := make(chan candidate)
+	var workers sync.WaitGroup
+	var active sync.Map
+	for range cfg.slots {
+		workers.Go(func() {
+			for x := range in {
+				if work.Err() == nil {
+					err := c.executeWithRunner(work, cfg.root, x.receipt, x.spec, cfg.runner)
+					if err != nil {
+						log.Warn("execution_candidate_pending", "message_id", x.receipt.Envelope.MessageID, "error", err)
+						if errors.Is(err, errHoldExecution) {
+							stop()
+						}
+					}
+				}
+				active.Delete(x.receipt.Seq)
+			}
+		})
+	}
+	defer func() { stop(); close(in); workers.Wait() }()
+	var cursor int64
+	for work.Err() == nil {
+		batch, err := c.journal.RegisteredCandidates(work, c.identity.SessionEpoch, cursor, cfg.slots)
+		if err != nil && work.Err() == nil {
+			log.Warn("execution_scan_failed", "error", err)
+		}
+		if len(batch) == 0 {
+			cursor = 0
+			if !waitSession(work, 500*time.Millisecond) {
+				return
+			}
+			continue
+		}
+		for _, x := range batch {
+			cursor = x.Seq
+			spec, ok := cfg.asset(x)
+			if !ok {
+				continue
+			}
+			if _, loaded := active.LoadOrStore(x.Seq, struct{}{}); loaded {
+				continue
+			}
+			select {
+			case in <- candidate{x, spec}:
+			case <-work.Done():
+				return
+			}
+		}
+	}
+}
+
+var errHoldExecution = errors.New("执行证据不足，保留本地容量")
+
+type executionRunner func(context.Context, runSpec, string, string, func(func() error) error, func(int) error, func(string) error) journal.ExecutionResult
+
+func (c *CommandControl) executeWithRunner(ctx context.Context, root string, x journal.Receipt, spec runSpec, runner executionRunner) error {
+	if runner == nil {
+		runner = func(ctx context.Context, spec runSpec, dir, launch string, gate func(func() error) error, running func(int) error, stop func(string) error) journal.ExecutionResult {
+			return runExternal(ctx, spec, dir, launch, func(cmd *exec.Cmd) error { return gate(cmd.Start) }, running, stop)
+		}
+	}
+	granted, deadline, err := c.AuthorizeStart(ctx, x)
+	if err != nil {
+		switch status.Code(err) {
+		case codes.FailedPrecondition, codes.PermissionDenied, codes.DataLoss, codes.NotFound:
+			return errors.Join(err, c.journal.BlockControl(ctx, x, err.Error()))
+		}
+		return err
+	}
+	launch := granted.LaunchId
+	dir := filepath.Join(root, c.identity.VolumeId, launch)
+	if err = os.MkdirAll(filepath.Dir(dir), 0700); err != nil {
+		return err
+	}
+	if err = c.journal.BeginExecution(ctx, x.Seq, launch, c.identity.InstanceId, dir, time.Now().UnixMicro(),
+		spec.timeout.Milliseconds(), max(0, time.Until(deadline).Milliseconds())); err != nil {
+		return err
+	}
+	x.State = "AUTHORIZED"
+	var gate sync.Mutex
+	persist := func(f func(context.Context) error) error {
+		local, cancel := context.WithTimeout(context.WithoutCancel(ctx), 4*time.Second)
+		defer cancel()
+		return f(local)
+	}
+	closeGate := func(reason string) error {
+		gate.Lock()
+		defer gate.Unlock()
+		return persist(func(local context.Context) error { return c.journal.CloseExecutionGate(local, x.Seq, launch, reason) })
+	}
+	start := func(launchProcess func() error) error {
+		gate.Lock()
+		defer gate.Unlock()
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		repeated, current, err := c.AuthorizeStart(ctx, x)
+		if err != nil {
+			return err
+		}
+		if repeated.LaunchId != launch {
+			return errors.New("中心启动身份发生变化")
+		}
+		open, err := c.journal.ExecutionOpen(ctx, x.Seq, launch)
+		if err != nil {
+			return err
+		}
+		if !open || ctx.Err() != nil || c.authority.Err() != nil || !time.Now().Before(current) || !time.Now().Before(deadline) {
+			return errors.New("本地启动门已关闭或授权过期")
+		}
+		return launchProcess()
+	}
+	result := journal.ExecutionResult{Outcome: "START_FAILED", ExitCode: -1, GroupStopped: true}
+	// 领取先于创建专用目录，避免启动意图提交失败后目录阻塞同一 launch_id。
+	dirErr := os.Mkdir(dir, 0700)
+	if dirErr == nil {
+		result = runner(ctx, spec, dir, launch, start, func(pid int) error {
+			return persist(func(local context.Context) error {
+				return c.journal.ExecutionStarted(local, x.Seq, launch, pid, time.Now().UnixMicro())
+			})
+		}, closeGate)
+	}
+	result.EndedUS = time.Now().UnixMicro()
+	if err = persist(func(local context.Context) error { return c.journal.FinishExecution(local, x.Seq, launch, result) }); err != nil {
+		return errors.Join(errHoldExecution, err, dirErr)
+	}
+	if !result.GroupStopped {
+		return fmt.Errorf("%w: launch %s", errHoldExecution, launch)
+	}
+	return dirErr
+}
+
+func (c *CommandControl) reconcileUncertain(ctx context.Context, log *slog.Logger) {
+	var cursor int64
+	for ctx.Err() == nil {
+		batch, err := c.journal.UncertainExecutions(ctx, cursor, journal.MaxBatch)
+		if err != nil {
+			log.Warn("execution_reconcile_scan", "error", err)
+			return
+		}
+		if len(batch) == 0 {
+			return
+		}
+		for _, x := range batch {
+			cursor = x.Seq
+			if x.Envelope.Epoch >= c.identity.SessionEpoch {
+				continue
+			}
+			launch, _, _, err := c.journal.ExecutionEvidence(ctx, x.Seq)
+			if err == nil {
+				v, callErr := controlCall(ctx, func(call context.Context) (*pb.ReceiptDecision, error) {
+					return c.client.ReconcileExecution(call, c.receipt(x))
+				})
+				err = callErr
+				if err == nil && v.GetKind() == pb.ReceiptDecision_OBSERVE_ONLY && v.GetHistoricalLaunchId() == launch {
+					err = c.journal.NoteExecutionReconciled(ctx, x.Seq, launch)
+				}
+			}
+			if err != nil {
+				log.Warn("execution_reconcile_pending", "message_id", x.Envelope.MessageID, "error", err)
+			}
+		}
+	}
+}

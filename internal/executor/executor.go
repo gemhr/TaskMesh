@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/gemhr/TaskMesh/internal/config"
-	"github.com/gemhr/TaskMesh/internal/platform/control"
 	"github.com/gemhr/TaskMesh/internal/platform/journal"
 )
 
@@ -39,14 +38,9 @@ func Run(ctx context.Context, _ config.Config, log *slog.Logger) error {
 	if target == "" {
 		target = "127.0.0.1:9090"
 	}
-	rpcCtx, stop := context.WithTimeout(ctx, 5*time.Second)
-	id, err := control.Identify(rpcCtx, target, true)
-	stop()
+	execution, err := loadExecutionConfig()
 	if err != nil {
-		return fmt.Errorf("identify Controller: %w", err)
+		return err
 	}
-	log.Info("service_started", "controller", id, "executor_id", executorID, "journal_volume_id", db.VolumeID(), "journal_mode", mode, "synchronous", synchronous)
-	<-ctx.Done()
-	log.Info("service_stopping")
-	return nil
+	return runRegistered(ctx, target, executorID, db, log, mode, synchronous, execution)
 }

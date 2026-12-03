@@ -98,7 +98,7 @@ func (r *Receiver) migrate(ctx context.Context) error {
 	if err = tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	if version > 1 || version < 0 {
+	if version > 3 || version < 0 {
 		return fmt.Errorf("不支持的 Journal schema 版本 %d", version)
 	}
 	if version == 0 {
@@ -113,6 +113,16 @@ func (r *Receiver) migrate(ctx context.Context) error {
 			return err
 		}
 		if _, err = tx.ExecContext(ctx, "PRAGMA user_version=1"); err != nil {
+			return err
+		}
+	}
+	if version < 2 {
+		if _, err = tx.ExecContext(ctx, schemaV2); err != nil {
+			return err
+		}
+	}
+	if version < 3 {
+		if _, err = tx.ExecContext(ctx, schemaV3); err != nil {
 			return err
 		}
 	}

@@ -6,10 +6,13 @@ import (
 	"os"
 	"time"
 
+	pb "github.com/gemhr/TaskMesh/gen/taskmesh/control/v1"
 	"github.com/gemhr/TaskMesh/internal/config"
+	"github.com/gemhr/TaskMesh/internal/controller/session"
 	"github.com/gemhr/TaskMesh/internal/platform/broker"
 	"github.com/gemhr/TaskMesh/internal/platform/control"
 	"github.com/gemhr/TaskMesh/internal/platform/mysql"
+	"google.golang.org/grpc"
 )
 
 func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
@@ -28,13 +31,24 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		return err
 	}
 	defer func() { _ = conn.CloseDeadline(time.Now().Add(cfg.ShutdownTimeout)) }()
+	if target := os.Getenv("TASKMESH_PROVISION_EXECUTOR_ID"); target != "" {
+		ch, err := conn.Channel()
+		if err != nil {
+			return err
+		}
+		_, err = broker.Declare(ch, target)
+		_ = ch.Close()
+		if err != nil {
+			return err
+		}
+	}
 	address := os.Getenv("TASKMESH_GRPC_ADDR")
 	if address == "" {
 		address = "127.0.0.1:9090"
 	}
 	err = control.Serve(ctx, address, cfg.ShutdownTimeout, func(address string) {
 		log.Info("service_started", "grpc_address", address, "mysql", "connected", "rabbitmq", "connected")
-	})
+	}, func(server *grpc.Server) { pb.RegisterExecutorControlServer(server, session.New(db)) })
 	log.Info("service_stopping")
 	return err
 }

@@ -79,6 +79,7 @@ services:
     environment:
       <<: [*mysql-client, *amqp-client]
       TASKMESH_GRPC_ADDR: 0.0.0.0:9090
+      TASKMESH_PROVISION_EXECUTOR_ID: ${TASKMESH_EXECUTOR_ID:-executor}
     depends_on:
       mysql:
         condition: service_healthy
@@ -98,6 +99,7 @@ services:
     environment:
       <<: *journal
       TASKMESH_CONTROLLER_TARGET: controller:9090
+      TASKMESH_EXECUTOR_ID: ${TASKMESH_EXECUTOR_ID:-executor}
     volumes:
       - executor-data:/var/lib/taskmesh
     depends_on:

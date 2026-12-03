@@ -93,12 +93,25 @@ func (c *Consumer) update(fn func(*ConsumerStats)) { c.mu.Lock(); defer c.mu.Unl
 // Run 只拥有消费连接和 Channel。调用方在 Run 退出后负责关闭 Journal。
 // 暂停是本次会话的终态；上层获得真实裁决后才可发起下一次 Run。
 func (c *Consumer) Run(ctx context.Context) error {
+	return c.RunAuthorized(ctx, context.Background())
+}
+
+// RunAuthorized 在失去中心会话时停止排空资格，包括尚未发送的 ACK。
+func (c *Consumer) RunAuthorized(ctx, authority context.Context) error {
+	if err := authority.Err(); err != nil {
+		return err
+	}
+	work, cancelWork := context.WithCancel(ctx)
+	defer cancelWork()
+	ctx = work
 	if !c.running.CompareAndSwap(false, true) {
 		return errors.New("Consumer 已运行")
 	}
 	defer c.running.Store(false)
 	drain, stop := context.WithCancel(context.WithoutCancel(ctx))
 	defer stop()
+	stopAuthority := context.AfterFunc(authority, func() { stop(); cancelWork() })
+	defer stopAuthority()
 	timerStarted := make(chan struct{})
 	go func() {
 		select {
@@ -145,7 +158,7 @@ func (c *Consumer) Run(ctx context.Context) error {
 			c.update(func(s *ConsumerStats) { s.ConnectionGeneration++ })
 		}
 		before := c.ackProgress()
-		err := c.consumeChannel(ctx, drain, conn, socket)
+		err := c.consumeChannel(ctx, drain, authority, conn, socket)
 		if ctx.Err() != nil && drain.Err() != nil {
 			return &PauseError{Reason: "drain_timeout", Cause: drain.Err()}
 		}
@@ -177,7 +190,7 @@ type deliveryBatch struct {
 	at       time.Time
 }
 
-func (c *Consumer) consumeChannel(ctx, drain context.Context, conn *amqp.Connection, socket net.Conn) error {
+func (c *Consumer) consumeChannel(ctx, drain, authority context.Context, conn *amqp.Connection, socket net.Conn) error {
 	interrupt := context.AfterFunc(drain, func() { _ = socket.Close() })
 	defer interrupt()
 	if err := socket.SetReadDeadline(time.Now().Add(c.cfg.IOTimeout)); err != nil {
@@ -235,7 +248,7 @@ func (c *Consumer) consumeChannel(ctx, drain context.Context, conn *amqp.Connect
 			timer.Stop()
 		}
 		tick = nil
-		err := c.writeBatch(drain, ch, batch)
+		err := c.writeBatch(drain, authority, ch, batch)
 		clear(batch)
 		batch = batch[:0]
 		bytes = 0
@@ -340,7 +353,7 @@ func (c *Consumer) finishPause(err error, ch *amqp.Channel, in <-chan amqp.Deliv
 	return p
 }
 
-func (c *Consumer) writeBatch(ctx context.Context, ch *amqp.Channel, batch []deliveryBatch) error {
+func (c *Consumer) writeBatch(ctx, authority context.Context, ch *amqp.Channel, batch []deliveryBatch) error {
 	inputs := make([]journal.Input, 0, len(batch))
 	indices := make([]int, 0, len(batch))
 	blocked := make([]amqp.Delivery, 0, len(batch))
@@ -407,10 +420,26 @@ func (c *Consumer) writeBatch(ctx context.Context, ch *amqp.Channel, batch []del
 					break
 				}
 			}
+			historical := make([]bool, len(results))
+			if checker, ok := c.store.(interface {
+				HistoricalAck(context.Context, string) (bool, error)
+			}); ok && !staleSession {
+				for k, r := range results {
+					if r.Status != journal.NeedsReconcile || r.MessageID != inputs[k].MessageID {
+						continue
+					}
+					allowed, err := checker.HistoricalAck(ctx, r.MessageID)
+					if err != nil {
+						setPause("historical_disposition_unavailable", r.MessageID, err)
+					} else {
+						historical[k] = allowed
+					}
+				}
+			}
 			c.mu.Lock()
 			for k, r := range results {
 				b := batch[indices[k]]
-				if !r.AckEligible() || r.MessageID != b.delivery.MessageId {
+				if (!r.AckEligible() && !historical[k]) || r.MessageID != b.delivery.MessageId {
 					blocked = append(blocked, b.delivery)
 					reason := string(r.Status)
 					if r.MessageID != b.delivery.MessageId {
@@ -439,7 +468,7 @@ func (c *Consumer) writeBatch(ctx context.Context, ch *amqp.Channel, batch []del
 			for _, i := range valid {
 				b := batch[i]
 				// ACK 始终绑定原 Channel，即使下一代复用相同 delivery tag。
-				if ch.IsClosed() || ctx.Err() != nil {
+				if ch.IsClosed() || ctx.Err() != nil || authority.Err() != nil {
 					return amqp.ErrClosed
 				}
 				if err = ch.Ack(b.delivery.DeliveryTag, false); err != nil {

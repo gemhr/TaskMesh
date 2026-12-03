@@ -19,6 +19,22 @@ type ExecutionAttempt struct {
 	Status               string
 }
 
+type ExecutionReceipt struct {
+	MessageID    string
+	AttemptID    int64
+	VolumeID     string
+	JournalSeq   int64
+	BodyDigest   []byte
+	RegisteredAt time.Time
+}
+
+type ExecutionStartGrant struct {
+	AttemptID int64
+	RequestID string
+	LaunchID  string
+	ExpiresAt time.Time
+}
+
 type ExecutionUnit struct {
 	ID               int64
 	JobID            int64
@@ -29,11 +45,24 @@ type ExecutionUnit struct {
 	CurrentAttemptID sql.NullInt64
 }
 
+type ExecutorBinding struct {
+	ExecutorID string
+	VolumeID   string
+	Retired    bool
+}
+
 type ExecutorNode struct {
 	ID           string
 	SessionEpoch int64
 	LeaseUntil   time.Time
 	Capabilities string
+}
+
+type ExecutorRegistration struct {
+	ExecutorID     string
+	InstanceID     string
+	SessionEpoch   int64
+	CredentialHash []byte
 }
 
 type Job struct {

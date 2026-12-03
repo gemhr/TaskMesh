@@ -23,13 +23,16 @@ func (identity) Identify(context.Context, *emptypb.Empty) (*controlv1.Identity, 
 	return &controlv1.Identity{Service: Service}, nil
 }
 
-func Serve(ctx context.Context, address string, timeout time.Duration, started func(string)) error {
+func Serve(ctx context.Context, address string, timeout time.Duration, started func(string), register ...func(*grpc.Server)) error {
 	listener, err := net.Listen("tcp", address)
 	if err != nil {
 		return fmt.Errorf("listen for gRPC: %w", err)
 	}
-	server := grpc.NewServer()
+	server := grpc.NewServer(grpc.MaxConcurrentStreams(64))
 	controlv1.RegisterProbeServer(server, identity{})
+	for _, fn := range register {
+		fn(server)
+	}
 	done := make(chan error, 1)
 	go func() { done <- server.Serve(listener) }()
 	started(listener.Addr().String())
