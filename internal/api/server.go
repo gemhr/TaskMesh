@@ -12,6 +12,7 @@ import (
 
 	"github.com/gemhr/TaskMesh/internal/config"
 	"github.com/gemhr/TaskMesh/internal/controller/aggregation"
+	"github.com/gemhr/TaskMesh/internal/controller/jobstop"
 	"github.com/gemhr/TaskMesh/internal/platform/mysql"
 	"github.com/gin-gonic/gin"
 )
@@ -22,9 +23,14 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	scope := "http"
 	var ping func(context.Context) error
 	var query *aggregation.Query
+	var stops *jobstop.Service
+	stopToken := os.Getenv("TASKMESH_JOB_STOP_TOKEN")
 	token := os.Getenv("TASKMESH_JOB_READ_TOKEN")
 	if token != "" && len(token) < 32 {
 		return errors.New("TASKMESH_JOB_READ_TOKEN requires at least 32 bytes")
+	}
+	if stopToken != "" && (len(stopToken) < 32 || stopToken == token) {
+		return errors.New("TASKMESH_JOB_STOP_TOKEN requires an independent token of at least 32 bytes")
 	}
 	if os.Getenv("TASKMESH_MYSQL_ADDR") != "" {
 		mysqlCfg, err := mysql.FromEnv()
@@ -39,12 +45,18 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		if token != "" {
 			query = aggregation.New(db)
 		}
+		if stopToken != "" {
+			stops = jobstop.New(db)
+		}
 		scope = "http+mysql"
 		ping = func(ctx context.Context) error { return mysql.Ping(ctx, db, mysqlCfg.Timeout) }
 	}
 	router := routes(&ready, log, scope, ping)
 	if query != nil {
 		jobRoutes(router, query, token)
+	}
+	if stops != nil {
+		stopRoute(router, stops, stopToken)
 	}
 	server := &http.Server{
 		Handler:           router,

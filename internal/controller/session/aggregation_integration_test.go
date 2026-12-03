@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"reflect"
 	"testing"
 	"time"
 
@@ -88,7 +89,7 @@ func TestAggregationRealProjection(t *testing.T) {
 	must(t, err)
 	during, err := q.Progress(ctx, job)
 	must(t, err)
-	if during != p {
+	if !reflect.DeepEqual(during, p) {
 		t.Fatal(p, during)
 	}
 	must(t, tx.Commit())
@@ -175,7 +176,7 @@ func TestAggregationRealProjection(t *testing.T) {
 		call(path+"/progress", false, http.StatusUnauthorized, nil)
 		var public aggregation.Progress
 		call(path+"/progress", true, http.StatusOK, &public)
-		if public != observed {
+		if !reflect.DeepEqual(public, observed) {
 			t.Fatal(public, observed)
 		}
 		var units, results aggregation.Page

@@ -23,7 +23,7 @@ func TestReportV3ReopenAndConditionalConfirmation(t *testing.T) {
 	must(t, r.BeginExecution(ctx, x.Seq, "launch", "instance", "/work", 1, 1000, 4000))
 	must(t, r.ExecutionStarted(ctx, x.Seq, "launch", 10, 2))
 	must(t, r.FinishExecution(ctx, x.Seq, "launch", ExecutionResult{Outcome: "SUCCESS", EndedUS: 3, GroupStopped: true}))
-	_, err = r.db.Exec("DROP TABLE journal_reporting; PRAGMA user_version=3")
+	_, err = r.db.Exec(removeV5Fixture + "DROP TABLE journal_reporting; PRAGMA user_version=3")
 	must(t, err)
 	must(t, r.Close())
 	r = openFixture(t, path)

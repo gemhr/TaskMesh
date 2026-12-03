@@ -68,7 +68,7 @@ func (o Observation) retryTime(previous int) (seconds int64, manual bool) {
 }
 
 type outboxState struct {
-	exists, eligible, confirmEligible                             bool
+	exists, eligible, confirmEligible, stopped                    bool
 	status, owner, observedOwner, observedOutcome, observedReason string
 	observedCode                                                  uint16
 	generation, remaining                                         int64
@@ -84,10 +84,11 @@ SELECT o.message_id IS NOT NULL, COALESCE(o.status,''), COALESCE(o.owner,''),
  AND j.stop_reason IS NULL AND j.status IN ('GENERATING','ACTIVE')
  AND n.session_epoch=a.executor_session_epoch AND n.lease_until>UTC_TIMESTAMP(6),0),
  COALESCE(o.command_kind='EXECUTE' AND (a.status IN ('RECEIVED','AUTHORIZED') OR EXISTS(SELECT 1 FROM execution_reports t WHERE t.attempt_id=a.id))
- AND u.current_attempt_id=a.id AND u.status IN ('DISPATCHED','RUNNING') AND u.kind='INDEPENDENT'
+ AND u.current_attempt_id=a.id AND u.status IN ('DISPATCHED','RUNNING','COMPLETED','FAILED','CANCELLED') AND u.kind='INDEPENDENT'
  AND j.stop_reason IS NULL AND j.status IN ('GENERATING','ACTIVE')
  AND n.session_epoch=a.executor_session_epoch AND n.lease_until>UTC_TIMESTAMP(6)
  AND EXISTS(SELECT 1 FROM execution_receipts r WHERE r.message_id=o.message_id AND r.attempt_id=a.id),0),
+ COALESCE(o.command_kind='EXECUTE' AND EXISTS(SELECT 1 FROM job_stops s WHERE s.job_id=j.id),0),
  COALESCE(p.owner,''), COALESCE(p.outcome,''), COALESCE(p.reason,''), COALESCE(p.return_code,0), COALESCE(p.decision,''), COALESCE(o.retry_count,0), x.ord
 FROM JSON_TABLE(?, '$[*]' COLUMNS (
  ord FOR ORDINALITY, id VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin PATH '$.MessageID', gen BIGINT PATH '$.Generation'
@@ -116,7 +117,7 @@ func readStates(ctx context.Context, db batchReader, keys []Ownership) ([]outbox
 	for rows.Next() {
 		var r outboxState
 		var ord int
-		if err = rows.Scan(&r.exists, &r.status, &r.owner, &r.generation, &r.remaining, &r.eligible, &r.confirmEligible, &r.observedOwner, &r.observedOutcome, &r.observedReason, &r.observedCode, &r.prior, &r.retries, &ord); err != nil {
+		if err = rows.Scan(&r.exists, &r.status, &r.owner, &r.generation, &r.remaining, &r.eligible, &r.confirmEligible, &r.stopped, &r.observedOwner, &r.observedOutcome, &r.observedReason, &r.observedCode, &r.prior, &r.retries, &ord); err != nil {
 			return nil, err
 		}
 		result[ord-1] = r
@@ -286,7 +287,7 @@ func (s *Store) settleBatch(ctx context.Context, batch []Observation, stats *Cla
 		case r.generation == o.Generation && r.status == "CLAIMED" && r.owner != o.Owner:
 			res[i] = Verdict{Decision: OwnershipLost}
 			continue
-		case r.owns(o.Ownership) && (r.eligible || o.Outcome == ObservedRouted && r.confirmEligible):
+		case r.owns(o.Ownership) && (r.eligible || o.Outcome == ObservedRouted && (r.confirmEligible || r.stopped)):
 			mutation := batchMutation{ID: o.MessageID, Owner: o.Owner, Generation: o.Generation, Status: string(Retry)}
 			delay, manual := o.retryTime(r.retries)
 			mutation.Delay = delay

@@ -58,7 +58,8 @@ func (c *CommandControl) execute(ctx context.Context, cfg executionConfig, log *
 	var cursor int64
 	for work.Err() == nil {
 		backlog, _, err := c.journal.ReportBacklog(work)
-		if err != nil || backlog >= maxPendingResults {
+		safetyBacklog, safetyErr := c.journal.SafetyBacklog(work)
+		if err != nil || safetyErr != nil || backlog >= maxPendingResults || safetyBacklog >= maxPendingResults {
 			if !waitSession(work, time.Second) {
 				return
 			}
@@ -98,9 +99,17 @@ var errHoldExecution = errors.New("执行证据不足，保留本地容量")
 type executionRunner func(context.Context, runSpec, string, string, func(func() error) error, func(int) error, func(string) error) journal.ExecutionResult
 
 func (c *CommandControl) executeWithRunner(ctx context.Context, root string, x journal.Receipt, spec runSpec, runner executionRunner) error {
+	ctx, cancelExecution := context.WithCancelCause(ctx)
+	defer cancelExecution(nil)
+	if _, loaded := c.activeExecution.LoadOrStore(x.Envelope.AttemptID, activeExecution{job: x.Envelope.ManifestID, cancel: cancelExecution}); loaded {
+		return errors.New("Attempt 已由本地执行槽持有")
+	}
+	defer c.activeExecution.Delete(x.Envelope.AttemptID)
+	var observation journal.ProcessObservation
+	productionRunner := runner == nil
 	if runner == nil {
 		runner = func(ctx context.Context, spec runSpec, dir, launch string, gate func(func() error) error, running func(int) error, stop func(string) error) journal.ExecutionResult {
-			return runExternal(ctx, spec, dir, launch, func(cmd *exec.Cmd) error { return gate(cmd.Start) }, running, stop)
+			return runExternalObserved(ctx, spec, dir, launch, func(cmd *exec.Cmd) error { return gate(cmd.Start) }, running, stop, &observation)
 		}
 	}
 	granted, deadline, err := c.AuthorizeStart(ctx, x)
@@ -121,7 +130,8 @@ func (c *CommandControl) executeWithRunner(ctx context.Context, root string, x j
 		return err
 	}
 	x.State = "AUTHORIZED"
-	var gate sync.Mutex
+	gate := c.jobGate(x.Envelope.ManifestID)
+	startAttempted, stopBeforeStart := false, false
 	persist := func(f func(context.Context) error) error {
 		local, cancel := context.WithTimeout(context.WithoutCancel(ctx), 4*time.Second)
 		defer cancel()
@@ -133,15 +143,17 @@ func (c *CommandControl) executeWithRunner(ctx context.Context, root string, x j
 		return persist(func(local context.Context) error { return c.journal.CloseExecutionGate(local, x.Seq, launch, reason) })
 	}
 	start := func(launchProcess func() error) error {
-		gate.Lock()
-		defer gate.Unlock()
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		// gRPC 在门外，实际 Start 与 SQLite 封门提交使用同一把门。
 		repeated, current, err := c.AuthorizeStart(ctx, x)
 		if err != nil {
+			stopBeforeStart = errors.Is(err, journal.ErrJobStopped) || (status.Code(err) == codes.FailedPrecondition && status.Convert(err).Message() == "job stopped")
 			return err
 		}
+		gate.Lock()
+		defer gate.Unlock()
 		if repeated.LaunchId != launch {
 			return errors.New("中心启动身份发生变化")
 		}
@@ -149,9 +161,16 @@ func (c *CommandControl) executeWithRunner(ctx context.Context, root string, x j
 		if err != nil {
 			return err
 		}
+		if !open {
+			stopBeforeStart, err = c.journal.JobStopped(ctx, x.Envelope.ManifestID)
+			if err != nil {
+				return err
+			}
+		}
 		if !open || ctx.Err() != nil || c.authority.Err() != nil || !time.Now().Before(current) || !time.Now().Before(deadline) {
 			return errors.New("本地启动门已关闭或授权过期")
 		}
+		startAttempted = true
 		return launchProcess()
 	}
 	result := journal.ExecutionResult{Outcome: "START_FAILED", ExitCode: -1, GroupStopped: true}
@@ -164,8 +183,20 @@ func (c *CommandControl) executeWithRunner(ctx context.Context, root string, x j
 			})
 		}, closeGate)
 	}
+	if !startAttempted && (stopBeforeStart || errors.Is(context.Cause(ctx), journal.ErrJobStopped)) {
+		err = persist(func(local context.Context) error { _, e := c.journal.RecordSuppressedStart(local, x); return e })
+		if err != nil {
+			return errors.Join(errHoldExecution, err)
+		}
+		return nil
+	}
 	result.EndedUS = time.Now().UnixMicro()
-	if err = persist(func(local context.Context) error { return c.journal.FinishExecution(local, x.Seq, launch, result) }); err != nil {
+	if err = persist(func(local context.Context) error {
+		if productionRunner && !startAttempted && result.Outcome == "START_FAILED" {
+			return c.journal.FinishBeforeStart(local, x.Seq, launch, result)
+		}
+		return c.journal.FinishObservedExecution(local, x.Seq, launch, result, observation)
+	}); err != nil {
 		return errors.Join(errHoldExecution, err, dirErr)
 	}
 	if !result.GroupStopped {

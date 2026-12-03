@@ -55,6 +55,8 @@ func runRegistered(ctx context.Context, target, id string, r *journal.Receiver, 
 	manager := NewCommandControl(authority, client, r, &pb.SessionIdentity{
 		ExecutorId: id, VolumeId: r.VolumeID(), SessionEpoch: s.SessionEpoch, InstanceId: req.InstanceId, Credential: req.Credential,
 	})
+	stopDone := make(chan struct{})
+	go func() { defer close(stopDone); manager.pullStops(controlCtx, log, revoke) }()
 	executionDone := make(chan struct{})
 	if execution.slots > 0 {
 		go func() { defer close(executionDone); manager.execute(controlCtx, execution, log) }()
@@ -66,9 +68,22 @@ func runRegistered(ctx context.Context, target, id string, r *journal.Receiver, 
 		defer close(reportDone)
 		manager.reportResults(controlCtx, defaultReportWorkers, &reporterStats{}, log, revoke)
 	}()
+	safetyDone := make(chan struct{})
+	go func() {
+		defer close(safetyDone)
+		manager.reportSafety(controlCtx, defaultReportWorkers, &reporterStats{}, log, revoke)
+	}()
 	scanDone := make(chan struct{})
 	go func() { defer close(scanDone); manager.scan(controlCtx, log) }()
-	defer func() { stopOnLoss(); stopControl(); <-scanDone; <-executionDone; <-reportDone }()
+	defer func() {
+		stopOnLoss()
+		stopControl()
+		<-scanDone
+		<-executionDone
+		<-reportDone
+		<-stopDone
+		<-safetyDone
+	}()
 	go func() {
 		for {
 			err := c.RunAuthorized(ctx, authority)

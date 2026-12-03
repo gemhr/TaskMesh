@@ -77,3 +77,9 @@ func Decode(r *pb.ExecutionReport) (string, error) {
 
 const ErrorDomain = "taskmesh.result"
 const CurrentSessionInvalid = "CURRENT_SESSION_INVALID"
+
+// IsStartFailure reads a body already checked by Decode.
+func IsStartFailure(body []byte) bool {
+	var r ExecutionResult
+	return json.Unmarshal(body, &r) == nil && r.Outcome == "START_FAILED"
+}

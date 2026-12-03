@@ -19,12 +19,14 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	ExecutorControl_RegisterExecutor_FullMethodName   = "/taskmesh.control.v1.ExecutorControl/RegisterExecutor"
-	ExecutorControl_Heartbeat_FullMethodName          = "/taskmesh.control.v1.ExecutorControl/Heartbeat"
-	ExecutorControl_RecordReceipt_FullMethodName      = "/taskmesh.control.v1.ExecutorControl/RecordReceipt"
-	ExecutorControl_ReconcileExecution_FullMethodName = "/taskmesh.control.v1.ExecutorControl/ReconcileExecution"
-	ExecutorControl_AuthorizeStart_FullMethodName     = "/taskmesh.control.v1.ExecutorControl/AuthorizeStart"
-	ExecutorControl_ReportExecution_FullMethodName    = "/taskmesh.control.v1.ExecutorControl/ReportExecution"
+	ExecutorControl_RegisterExecutor_FullMethodName    = "/taskmesh.control.v1.ExecutorControl/RegisterExecutor"
+	ExecutorControl_Heartbeat_FullMethodName           = "/taskmesh.control.v1.ExecutorControl/Heartbeat"
+	ExecutorControl_RecordReceipt_FullMethodName       = "/taskmesh.control.v1.ExecutorControl/RecordReceipt"
+	ExecutorControl_ReconcileExecution_FullMethodName  = "/taskmesh.control.v1.ExecutorControl/ReconcileExecution"
+	ExecutorControl_AuthorizeStart_FullMethodName      = "/taskmesh.control.v1.ExecutorControl/AuthorizeStart"
+	ExecutorControl_ReportExecution_FullMethodName     = "/taskmesh.control.v1.ExecutorControl/ReportExecution"
+	ExecutorControl_GetExecutionControl_FullMethodName = "/taskmesh.control.v1.ExecutorControl/GetExecutionControl"
+	ExecutorControl_ReportStopEvidence_FullMethodName  = "/taskmesh.control.v1.ExecutorControl/ReportStopEvidence"
 )
 
 // ExecutorControlClient is the client API for ExecutorControl service.
@@ -37,6 +39,8 @@ type ExecutorControlClient interface {
 	ReconcileExecution(ctx context.Context, in *CommandReceipt, opts ...grpc.CallOption) (*ReceiptDecision, error)
 	AuthorizeStart(ctx context.Context, in *AuthorizeStartRequest, opts ...grpc.CallOption) (*StartGrant, error)
 	ReportExecution(ctx context.Context, in *ReportExecutionRequest, opts ...grpc.CallOption) (*ReportExecutionReceipt, error)
+	GetExecutionControl(ctx context.Context, in *ExecutionControlRequest, opts ...grpc.CallOption) (*ExecutionControlReply, error)
+	ReportStopEvidence(ctx context.Context, in *StopEvidenceRequest, opts ...grpc.CallOption) (*StopEvidenceReceipt, error)
 }
 
 type executorControlClient struct {
@@ -107,6 +111,26 @@ func (c *executorControlClient) ReportExecution(ctx context.Context, in *ReportE
 	return out, nil
 }
 
+func (c *executorControlClient) GetExecutionControl(ctx context.Context, in *ExecutionControlRequest, opts ...grpc.CallOption) (*ExecutionControlReply, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ExecutionControlReply)
+	err := c.cc.Invoke(ctx, ExecutorControl_GetExecutionControl_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *executorControlClient) ReportStopEvidence(ctx context.Context, in *StopEvidenceRequest, opts ...grpc.CallOption) (*StopEvidenceReceipt, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(StopEvidenceReceipt)
+	err := c.cc.Invoke(ctx, ExecutorControl_ReportStopEvidence_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // ExecutorControlServer is the server API for ExecutorControl service.
 // All implementations must embed UnimplementedExecutorControlServer
 // for forward compatibility.
@@ -117,6 +141,8 @@ type ExecutorControlServer interface {
 	ReconcileExecution(context.Context, *CommandReceipt) (*ReceiptDecision, error)
 	AuthorizeStart(context.Context, *AuthorizeStartRequest) (*StartGrant, error)
 	ReportExecution(context.Context, *ReportExecutionRequest) (*ReportExecutionReceipt, error)
+	GetExecutionControl(context.Context, *ExecutionControlRequest) (*ExecutionControlReply, error)
+	ReportStopEvidence(context.Context, *StopEvidenceRequest) (*StopEvidenceReceipt, error)
 	mustEmbedUnimplementedExecutorControlServer()
 }
 
@@ -144,6 +170,12 @@ func (UnimplementedExecutorControlServer) AuthorizeStart(context.Context, *Autho
 }
 func (UnimplementedExecutorControlServer) ReportExecution(context.Context, *ReportExecutionRequest) (*ReportExecutionReceipt, error) {
 	return nil, status.Error(codes.Unimplemented, "method ReportExecution not implemented")
+}
+func (UnimplementedExecutorControlServer) GetExecutionControl(context.Context, *ExecutionControlRequest) (*ExecutionControlReply, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetExecutionControl not implemented")
+}
+func (UnimplementedExecutorControlServer) ReportStopEvidence(context.Context, *StopEvidenceRequest) (*StopEvidenceReceipt, error) {
+	return nil, status.Error(codes.Unimplemented, "method ReportStopEvidence not implemented")
 }
 func (UnimplementedExecutorControlServer) mustEmbedUnimplementedExecutorControlServer() {}
 func (UnimplementedExecutorControlServer) testEmbeddedByValue()                         {}
@@ -274,6 +306,42 @@ func _ExecutorControl_ReportExecution_Handler(srv interface{}, ctx context.Conte
 	return interceptor(ctx, in, info, handler)
 }
 
+func _ExecutorControl_GetExecutionControl_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ExecutionControlRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ExecutorControlServer).GetExecutionControl(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ExecutorControl_GetExecutionControl_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ExecutorControlServer).GetExecutionControl(ctx, req.(*ExecutionControlRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ExecutorControl_ReportStopEvidence_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(StopEvidenceRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ExecutorControlServer).ReportStopEvidence(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ExecutorControl_ReportStopEvidence_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ExecutorControlServer).ReportStopEvidence(ctx, req.(*StopEvidenceRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // ExecutorControl_ServiceDesc is the grpc.ServiceDesc for ExecutorControl service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -304,6 +372,14 @@ var ExecutorControl_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ReportExecution",
 			Handler:    _ExecutorControl_ReportExecution_Handler,
+		},
+		{
+			MethodName: "GetExecutionControl",
+			Handler:    _ExecutorControl_GetExecutionControl_Handler,
+		},
+		{
+			MethodName: "ReportStopEvidence",
+			Handler:    _ExecutorControl_ReportStopEvidence_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+
+	"github.com/gemhr/TaskMesh/internal/controller/jobstop"
 )
 
 type Query struct{ db *sql.DB }
@@ -12,6 +14,12 @@ type Query struct{ db *sql.DB }
 func New(db *sql.DB) *Query { return &Query{db: db} }
 
 type Progress struct {
+	Stop                  *jobstop.Fact `json:"stop,omitempty"`
+	StopSweepDone         bool          `json:"stop_sweep_done"`
+	StopUnitsUnscanned    int64         `json:"stop_units_unscanned"`
+	StopGrantsToReconcile int64         `json:"stop_grants_to_reconcile"`
+	StopBlockers          []string      `json:"stop_blockers,omitempty"`
+
 	JobID              int64  `json:"job_id"`
 	Status             string `json:"status"`
 	StopReason         string `json:"stop_reason,omitempty"`
@@ -34,6 +42,14 @@ type Progress struct {
 	NotRun             int64  `json:"not_run"`
 	Unresolved         int64  `json:"unresolved"`
 	SafetyPending      int64  `json:"safety_pending"`
+	SafetyReceived     int64  `json:"safety_received_attempts"`
+	SafetyDecided      int64  `json:"safety_decided_attempts"`
+	HistoricalRisk     int64  `json:"historical_risk_attempts"`
+	ReconcilePending   int64  `json:"reconcile_pending_attempts"`
+	ResourcePending    int64  `json:"resource_pending_attempts"`
+	TransportPending   int64  `json:"transport_pending"`
+	AwaitingResult     int64  `json:"awaiting_result_after_safety"`
+	UnsettledUnits     int64  `json:"unsettled_units"`
 }
 
 const jobFacts = `
@@ -46,26 +62,32 @@ const batchFacts = `
  COALESCE(SUM(status IN ('DONE','FAILED','ABORTED','CANCELLED')),0)
  FROM job_batches WHERE job_id=?`
 
-const unitSafety = `u.kind<>'INDEPENDENT' OR u.status NOT IN ('COMPLETED','FAILED','CANCELLED','SKIPPED') OR EXISTS(
-  SELECT 1 FROM execution_attempts prior LEFT JOIN execution_start_grants g ON g.attempt_id=prior.id
-  WHERE prior.execution_unit_id=u.id AND (prior.status<>'REVOKED' OR g.attempt_id IS NOT NULL))`
+const unitSafety = `u.kind<>'INDEPENDENT' OR (u.current_attempt_id IS NULL AND u.status NOT IN ` + terminalUnits + `) OR EXISTS(
+ SELECT 1 FROM execution_attempts prior LEFT JOIN execution_start_grants g ON g.attempt_id=prior.id
+ LEFT JOIN execution_safety_evidence e ON e.attempt_id=prior.id
+ WHERE prior.execution_unit_id=u.id AND ((g.attempt_id IS NOT NULL AND COALESCE(e.decision,'')<>'SAFE') OR
+ (g.attempt_id IS NULL AND prior.status<>'REVOKED')))`
 
 const unitFacts = `
  SELECT COUNT(*),
  COALESCE(SUM(r.attempt_id IS NULL AND (u.status='PLANNED' OR
   (u.status='DISPATCHED' AND COALESCE(a.status,'') IN ('','ASSIGNED','RECEIVED')))),0),
- COALESCE(SUM(r.attempt_id IS NULL AND (u.status IN ('DISPATCHED','RUNNING') AND a.status='RUNNING')),0),
- COALESCE(SUM(r.attempt_id IS NULL AND u.status IN ('DISPATCHED','RUNNING') AND a.status='AUTHORIZED'),0),
+ COALESCE(SUM(r.attempt_id IS NULL AND (u.status IN ('DISPATCHED','RUNNING') AND a.status='RUNNING' AND current_e.attempt_id IS NULL)),0),
+ COALESCE(SUM(r.attempt_id IS NULL AND u.status IN ('DISPATCHED','RUNNING') AND a.status='AUTHORIZED' AND current_e.attempt_id IS NULL),0),
  COUNT(r.attempt_id),
  COALESCE(SUM(r.attempt_id IS NOT NULL AND JSON_UNQUOTE(JSON_EXTRACT(CAST(r.result_body AS CHAR),'$.Outcome'))='SUCCESS'),0),
  COALESCE(SUM(r.attempt_id IS NOT NULL AND r.conclusion='CANCELLED'),0),
  COALESCE(SUM(u.status IN ('SKIPPED','CANCELLED') AND NOT EXISTS(
-  SELECT 1 FROM execution_attempts prior WHERE prior.execution_unit_id=u.id AND prior.status<>'REVOKED')
-  AND NOT EXISTS(SELECT 1 FROM execution_attempts prior JOIN execution_start_grants g ON g.attempt_id=prior.id WHERE prior.execution_unit_id=u.id)),0),
- COALESCE(SUM(` + unitSafety + `),0)
+  SELECT 1 FROM execution_attempts prior LEFT JOIN execution_safety_evidence e ON e.attempt_id=prior.id
+  LEFT JOIN execution_start_grants g ON g.attempt_id=prior.id WHERE prior.execution_unit_id=u.id
+  AND ((prior.status<>'REVOKED' OR g.attempt_id IS NOT NULL) AND
+  NOT (COALESCE(e.kind,'')='NEVER_STARTED' AND COALESCE(e.decision,'')='SAFE')))),0),
+ COALESCE(SUM(` + unitSafety + `),0),COALESCE(SUM(u.status NOT IN ` + terminalUnits + `),0),
+ COALESCE(SUM(r.attempt_id IS NULL AND current_e.kind='LINUX_GROUP_EXITED' AND current_e.decision='SAFE'),0)
  FROM execution_units u
  LEFT JOIN execution_attempts a ON a.id=u.current_attempt_id AND a.execution_unit_id=u.id
  LEFT JOIN execution_reports r ON r.attempt_id=a.id AND r.report_seq=1
+ LEFT JOIN execution_safety_evidence current_e ON current_e.attempt_id=a.id
  WHERE u.job_id=?`
 
 func (q *Query) Progress(ctx context.Context, id int64) (Progress, error) {
@@ -83,7 +105,14 @@ func (q *Query) Progress(ctx context.Context, id int64) (Progress, error) {
 	if err = tx.QueryRowContext(ctx, batchFacts, id).Scan(&batches, &p.BatchesDone, &p.BatchesFailed, &p.BatchesDisposed); err != nil {
 		return p, err
 	}
-	if err = tx.QueryRowContext(ctx, unitFacts, id).Scan(&p.Generated, &p.Waiting, &p.Running, &p.Authorized, &p.SettledResults, &p.Success, &p.Cancelled, &p.NotRun, &p.SafetyPending); err != nil {
+	if err = tx.QueryRowContext(ctx, unitFacts, id).Scan(&p.Generated, &p.Waiting, &p.Running, &p.Authorized, &p.SettledResults, &p.Success, &p.Cancelled, &p.NotRun, &p.SafetyPending, &p.UnsettledUnits, &p.AwaitingResult); err != nil {
+		return p, err
+	}
+	if err = readEvidenceProgress(ctx, tx, &p); err != nil {
+		return p, err
+	}
+	if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM execution_units u JOIN execution_attempts a ON a.execution_unit_id=u.id
+ JOIN outbox_events o ON o.attempt_id=a.id WHERE u.job_id=? AND o.status IN ('PENDING','CLAIMED')`, id).Scan(&p.TransportPending); err != nil {
 		return p, err
 	}
 	p.Failed = p.SettledResults - p.Success - p.Cancelled
@@ -93,8 +122,12 @@ func (q *Query) Progress(ctx context.Context, id int64) (Progress, error) {
 		p.GenerationComplete = generatedMark && batches == expected && p.BatchesDone == expected && p.Generated == p.Planned
 		p.PlanningClosed = batches == expected && p.BatchesDisposed == expected
 	}
-	// 尚无 T10 中心证据生产者。保守门禁只认可从未获得执行资格的已处置工作。
-	p.ExecutionSettled = p.SafetyPending == 0
+	if p.StopReason != "" {
+		if err = readStopProgress(ctx, tx, &p); err != nil {
+			return p, err
+		}
+	}
+	p.ExecutionSettled = p.SafetyPending == 0 && p.UnsettledUnits == 0 && p.TransportPending == 0
 	return p, tx.Commit()
 }
 
@@ -108,6 +141,9 @@ type Unit struct {
 	Outcome          string `json:"outcome,omitempty"`
 	ReportDigest     string `json:"report_sha256,omitempty"`
 	SafetyPending    bool   `json:"safety_pending"`
+	SafetyKind       string `json:"safety_kind,omitempty"`
+	SafetyDecision   string `json:"safety_decision,omitempty"`
+	SafetyDigest     string `json:"safety_sha256,omitempty"`
 }
 
 type Page struct {
@@ -119,16 +155,16 @@ var ErrPage = errors.New("invalid job page")
 
 const unitPage = `
  SELECT u.id,u.plan_key,u.status,u.current_attempt_id,a.id,COALESCE(a.status,''),
- COALESCE(JSON_UNQUOTE(JSON_EXTRACT(CAST(r.result_body AS CHAR),'$.Outcome')),''),r.digest,` + unitSafety + `
+ COALESCE(JSON_UNQUOTE(JSON_EXTRACT(CAST(r.result_body AS CHAR),'$.Outcome')),''),r.digest,` + unitSafety + `,COALESCE(e.kind,''),COALESCE(e.decision,''),COALESCE(LOWER(HEX(e.digest)),'')
  FROM execution_units u LEFT JOIN execution_attempts a ON a.id=u.current_attempt_id AND a.execution_unit_id=u.id
- LEFT JOIN execution_reports r ON r.attempt_id=a.id AND r.report_seq=1
+ LEFT JOIN execution_reports r ON r.attempt_id=a.id AND r.report_seq=1 LEFT JOIN execution_safety_evidence e ON e.attempt_id=a.id
  WHERE u.job_id=? AND u.plan_key>? AND (?=FALSE OR r.attempt_id IS NOT NULL) ORDER BY u.plan_key LIMIT ?`
 
 const attemptPage = `
  SELECT u.id,u.plan_key,u.status,u.current_attempt_id,a.id,a.status,
- COALESCE(JSON_UNQUOTE(JSON_EXTRACT(CAST(r.result_body AS CHAR),'$.Outcome')),''),r.digest,` + unitSafety + `
+ COALESCE(JSON_UNQUOTE(JSON_EXTRACT(CAST(r.result_body AS CHAR),'$.Outcome')),''),r.digest,` + unitSafety + `,COALESCE(e.kind,''),COALESCE(e.decision,''),COALESCE(LOWER(HEX(e.digest)),'')
  FROM execution_attempts a JOIN execution_units u ON u.id=a.execution_unit_id
- LEFT JOIN execution_reports r ON r.attempt_id=a.id AND r.report_seq=1
+ LEFT JOIN execution_reports r ON r.attempt_id=a.id AND r.report_seq=1 LEFT JOIN execution_safety_evidence e ON e.attempt_id=a.id
  WHERE u.job_id=? AND u.id=? AND a.id>? ORDER BY a.id LIMIT ?`
 
 // Units projects at most one result per planned Unit; after is the immutable Plan Key.
@@ -164,7 +200,7 @@ func (q *Query) page(ctx context.Context, limit int, history bool, query string,
 	for rows.Next() {
 		var u Unit
 		var digest []byte
-		if err = rows.Scan(&u.UnitID, &u.PlanKey, &u.Status, &u.CurrentAttemptID, &u.AttemptID, &u.AttemptStatus, &u.Outcome, &digest, &u.SafetyPending); err != nil {
+		if err = rows.Scan(&u.UnitID, &u.PlanKey, &u.Status, &u.CurrentAttemptID, &u.AttemptID, &u.AttemptStatus, &u.Outcome, &digest, &u.SafetyPending, &u.SafetyKind, &u.SafetyDecision, &u.SafetyDigest); err != nil {
 			return p, err
 		}
 		if len(p.Items) == limit {

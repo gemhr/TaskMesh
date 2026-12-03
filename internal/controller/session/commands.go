@@ -30,6 +30,7 @@ func validateReceipt(r *pb.CommandReceipt) error {
 
 type commandFacts struct {
 	active       bool
+	stopped      bool
 	attemptState string
 	launch       string
 }
@@ -42,8 +43,8 @@ func commandFactsLocked(ctx context.Context, tx *sql.Tx, r *pb.CommandReceipt) (
 		return f, commandMissing(err)
 	}
 	var stopped bool
-	err = tx.QueryRowContext(ctx, `SELECT stop_reason IS NOT NULL OR status NOT IN ('GENERATING','ACTIVE')
-  FROM jobs WHERE id=? FOR SHARE`, job).Scan(&stopped)
+	err = tx.QueryRowContext(ctx, `SELECT stop_reason IS NOT NULL, status NOT IN ('GENERATING','ACTIVE')
+  FROM jobs WHERE id=? FOR SHARE`, job).Scan(&f.stopped, &stopped)
 	if err != nil {
 		return f, commandMissing(err)
 	}
@@ -105,8 +106,13 @@ func commandFactsLocked(ctx context.Context, tx *sql.Tx, r *pb.CommandReceipt) (
 	if generationNo == 0 && outbox != "VOID" {
 		return f, status.Error(codes.Unavailable, "command not yet claimed for publication")
 	}
-	f.active = !stopped && current.Valid && current.Int64 == r.AttemptId && unitState == "DISPATCHED" && outbox != "VOID"
-	err = tx.QueryRowContext(ctx, "SELECT launch_id FROM execution_start_grants WHERE attempt_id=?", r.AttemptId).Scan(&f.launch)
+	f.active = !f.stopped && !stopped && current.Valid && current.Int64 == r.AttemptId && unitState == "DISPATCHED" && outbox != "VOID"
+	var closed bool
+	err = tx.QueryRowContext(ctx, `SELECT g.launch_id,EXISTS(SELECT 1 FROM execution_safety_evidence e WHERE e.attempt_id=g.attempt_id)
+ FROM execution_start_grants g WHERE g.attempt_id=?`, r.AttemptId).Scan(&f.launch, &closed)
+	if closed {
+		f.active = false
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		err = nil
 	}
@@ -264,6 +270,15 @@ func (s *Service) AuthorizeStart(ctx context.Context, r *pb.AuthorizeStartReques
 		f, err := commandFactsLocked(ctx, tx, receipt)
 		if err != nil {
 			return nil, err
+		}
+		if f.stopped {
+			exists, err := registered(ctx, tx, receipt)
+			if err != nil {
+				return nil, err
+			}
+			if exists {
+				return nil, status.Error(codes.FailedPrecondition, "job stopped")
+			}
 		}
 		if !f.active || (f.attemptState != "RECEIVED" && f.attemptState != "AUTHORIZED") {
 			return nil, status.Error(codes.FailedPrecondition, "attempt is not eligible to start")

@@ -20,6 +20,7 @@ var (
 	ErrNoBatch       = errors.New("没有可认领的批次")
 	ErrClaim         = errors.New("批次认领已失效")
 	ErrStopped       = errors.New("Job 已停止")
+	errPermanentPlan = errors.New("不可变执行计划损坏")
 	ErrBinding       = errors.New("Executor 会话未满足独立任务派发条件")
 	ErrCommitUnknown = errors.New("提交结果未知，请以原业务标识重新查询或调用")
 	// 与 broker.Declare 的稳定定向队列 ID 约束一致。
@@ -294,7 +295,7 @@ func (s *Service) generate(ctx context.Context, claim Claim, beforeCommit func()
 		decodeStart := time.Now()
 		var plan Plan
 		if err = json.Unmarshal(body, &plan); err != nil {
-			return err
+			return errors.Join(errPermanentPlan, err)
 		}
 		node, items = plan.ExecutorID, len(plan.Items)
 		if measurement != nil {
@@ -304,7 +305,7 @@ func (s *Service) generate(ctx context.Context, claim Claim, beforeCommit func()
 		}
 	}
 	if start < 0 || start >= end || end > items {
-		return errors.New("批次超出快照范围")
+		return errors.Join(errPermanentPlan, errors.New("批次超出快照范围"))
 	}
 	var epoch int64
 	err = tx.QueryRowContext(ctx, `SELECT session_epoch FROM executor_nodes WHERE id=? AND capabilities='INDEPENDENT'

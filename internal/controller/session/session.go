@@ -173,25 +173,36 @@ func readLease(ctx context.Context, tx *sql.Tx, id, volume, instance string, epo
 	return &pb.ExecutorSession{ExecutorId: id, VolumeId: volume, InstanceId: instance, SessionEpoch: epoch, LeaseRemainingMs: remaining / 1000}, nil
 }
 
-func transact[T any](ctx context.Context, gate chan struct{}, f func(context.Context, *sql.Tx) (*T, error), db *sql.DB, shared ...chan struct{}) (*T, error) {
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	select {
-	case gate <- struct{}{}:
-		defer func() { <-gate }()
-	case <-ctx.Done():
-		return nil, status.FromContextError(ctx.Err()).Err()
-	default:
-		return nil, status.Error(codes.ResourceExhausted, "executor control overloaded")
+func acquireSlots(ctx context.Context, gates ...chan struct{}) (func(), error) {
+	var acquired int
+	release := func() {
+		for i := acquired - 1; i >= 0; i-- {
+			<-gates[i]
+		}
 	}
-	for _, full := range shared {
+	for _, gate := range gates {
 		select {
-		case full <- struct{}{}:
-			defer func() { <-full }()
+		case gate <- struct{}{}:
+			acquired++
+		case <-ctx.Done():
+			release()
+			return nil, status.FromContextError(ctx.Err()).Err()
 		default:
+			release()
 			return nil, status.Error(codes.ResourceExhausted, "executor control overloaded")
 		}
 	}
+	return release, nil
+}
+
+func transact[T any](ctx context.Context, gate chan struct{}, f func(context.Context, *sql.Tx) (*T, error), db *sql.DB, shared ...chan struct{}) (*T, error) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	release, err := acquireSlots(ctx, append([]chan struct{}{gate}, shared...)...)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	for i := 0; i < 3; i++ {
 		reply, err := once(ctx, db, f)
 		if err == nil {

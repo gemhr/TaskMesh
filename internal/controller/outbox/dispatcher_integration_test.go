@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gemhr/TaskMesh/internal/controller/jobstop"
 	"github.com/gemhr/TaskMesh/internal/platform/broker"
 	"github.com/gemhr/TaskMesh/internal/platform/mysql"
 	amqp "github.com/rabbitmq/amqp091-go"
@@ -25,7 +26,7 @@ import (
 
 func realDispatchFixture(t *testing.T) (context.Context, *sql.DB, *amqp.Channel, mysql.Config) {
 	t.Helper()
-	if c := os.Getenv("TASKMESH_DISPATCH_BROKER"); !strings.HasPrefix(c, "tm-stage4-wp2-") && !strings.HasPrefix(c, "tm-stage4-wp3-") && !strings.HasPrefix(c, "tm-stage5-wp3-") {
+	if c := os.Getenv("TASKMESH_DISPATCH_BROKER"); !strings.HasPrefix(c, "tm-stage4-wp2-") && !strings.HasPrefix(c, "tm-stage4-wp3-") && !strings.HasPrefix(c, "tm-stage5-wp3-") && !strings.HasPrefix(c, "tm-stage8-wp1-") {
 		t.Skip("需要隔离的 WP2 MySQL 与 RabbitMQ")
 	}
 	ctx, db, cfg := openFixture(t)
@@ -282,7 +283,7 @@ func TestDispatchRealReturnAndStop(t *testing.T) {
 	}
 	// 该条故障样本完成验证后停止其 Job，避免其退避跨用例。
 	stopJob := func(job int64) error {
-		_, err := db.ExecContext(ctx, "UPDATE jobs SET status='CANCELLING',stop_reason='fixture' WHERE id=?", job)
+		_, err := jobstop.New(db).Cancel(ctx, job, "dispatcher-stop", "deterministic dispatcher stop")
 		return err
 	}
 	_, err = db.ExecContext(ctx, `UPDATE jobs j JOIN execution_units u ON u.job_id=j.id
@@ -299,17 +300,17 @@ func TestDispatchRealReturnAndStop(t *testing.T) {
 	after := map[string]auditMessage{}
 	job, queue = addRoute(t, ctx, db, ch, "stop-after", 1, after)
 	stats = runReal(t, ctx, settlementHook{Store: s, before: func(context.Context) error { return stopJob(job) }}, p, configReal("stop-after", 8))
-	if stats.Routed != 1 || stats.Published != 0 || stats.StateConflicts != 1 || stats.HandedOff != 0 {
+	if stats.Routed != 1 || stats.Published != 1 || stats.StateConflicts != 0 || stats.HandedOff != 0 {
 		t.Fatal(stats)
 	}
 	var outcome, decision, status string
 	requireOK(t, db.QueryRowContext(ctx, `SELECT p.outcome,p.decision,o.status FROM outbox_publish_observations p
  JOIN outbox_events o USING(message_id) WHERE p.owner='stop-after'`).Scan(&outcome, &decision, &status))
-	if outcome != "ROUTED" || decision != "STATE_CONFLICT" || status != "CLAIMED" {
+	if outcome != "ROUTED" || decision != "UPDATED" || status != "PUBLISHED" {
 		t.Fatal(outcome, decision, status)
 	}
 	auditQueues(t, ctx, ch, map[string]int{queue: 1}, after)
-	t.Log("真实 Return 312；停止后发送前复核禁止投递；ROUTED 后停止保留 Broker 事实和状态冲突")
+	t.Log("真实 Return 312，T9 后发送前复核禁止投递，ROUTED 后 T9 保留 Broker 事实并允许合法 T6 PUBLISHED")
 }
 
 func TestDispatchRealDBFailureAndBackpressure(t *testing.T) {

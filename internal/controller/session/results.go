@@ -8,8 +8,8 @@ import (
 	"errors"
 
 	pb "github.com/gemhr/TaskMesh/gen/taskmesh/control/v1"
+	"github.com/gemhr/TaskMesh/internal/controller/aggregation"
 	"github.com/gemhr/TaskMesh/internal/platform/result"
-	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -58,13 +58,7 @@ func settleReport(ctx context.Context, tx *sql.Tx, i *pb.SessionIdentity, x *pb.
 		return nil, status.Error(codes.FailedPrecondition, "resource-backed result is unavailable")
 	}
 	if err := lockCommandSession(ctx, tx, i); err != nil {
-		if st, ok := status.FromError(err); ok && (st.Code() == codes.FailedPrecondition || st.Code() == codes.PermissionDenied) {
-			marked, detailErr := st.WithDetails(&errdetails.ErrorInfo{Domain: result.ErrorDomain, Reason: result.CurrentSessionInvalid})
-			if detailErr == nil {
-				return nil, marked.Err()
-			}
-		}
-		return nil, err
+		return nil, markCurrentSession(err)
 	}
 
 	var target, attemptState string
@@ -115,6 +109,16 @@ func settleReport(ctx context.Context, tx *sql.Tx, i *pb.SessionIdentity, x *pb.
 	if !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
+	var safetyKind string
+	var observed sql.NullInt64
+	var stopScoped bool
+	err = tx.QueryRowContext(ctx, `SELECT kind,JSON_EXTRACT(CAST(body AS CHAR),'$.observation.observed_us'),JSON_CONTAINS_PATH(CAST(body AS CHAR),'one','$.stop') FROM execution_safety_evidence WHERE attempt_id=?`, x.AttemptId).Scan(&safetyKind, &observed, &stopScoped)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	if (safetyKind == result.NeverStarted && (stopScoped || x.StartedUs != 0 || conclusion != "FAILED" || !result.IsStartFailure(x.ResultBody))) || (safetyKind == result.LinuxGroupExited && (x.StartedUs <= 0 || !observed.Valid || x.StartedUs > observed.Int64)) {
+		return nil, status.Error(codes.FailedPrecondition, "result conflicts with safety evidence")
+	}
 	if attemptState != "AUTHORIZED" && attemptState != "RUNNING" && attemptState != "RECONCILING" {
 		return nil, status.Error(codes.FailedPrecondition, "attempt is closed for new results")
 	}
@@ -132,6 +136,10 @@ func settleReport(ctx context.Context, tx *sql.Tx, i *pb.SessionIdentity, x *pb.
    WHERE id=? AND current_attempt_id=? AND status='DISPATCHED'`, x.ExecutionUnitId, x.AttemptId)); err != nil {
 			return nil, err
 		}
+		unitState = "RUNNING"
+	}
+	if err = aggregation.AdvanceUnit(ctx, tx, x.ExecutionUnitId, unitState, current); err != nil {
+		return nil, err
 	}
 	return receipt, nil
 }

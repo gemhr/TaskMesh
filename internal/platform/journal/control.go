@@ -33,7 +33,7 @@ func (r *Receiver) ScanControl(ctx context.Context, epoch, after int64, limit in
 
 func (r *Receiver) RegisteredCandidates(ctx context.Context, epoch, after int64, limit int) ([]Receipt, error) {
 	return r.scanControl(ctx, `epoch=? AND state IN ('REGISTERED','AUTHORIZED') AND seq>?
- AND NOT EXISTS(SELECT 1 FROM journal_control c WHERE c.seq=journal_receipts.seq AND c.blocked_reason IS NOT NULL)`, limit, epoch, after)
+ AND NOT EXISTS(SELECT 1 FROM journal_control c WHERE c.seq=journal_receipts.seq AND c.blocked_reason IS NOT NULL) AND `+receiptJobOpen, limit, epoch, after)
 }
 
 func (r *Receiver) scanControl(ctx context.Context, filter string, limit int, args ...any) ([]Receipt, error) {
@@ -74,8 +74,8 @@ func (r *Receiver) ApplyControl(ctx context.Context, x Receipt, state string, hi
 		return classify(err)
 	}
 	defer tx.Rollback()
-	res, err := tx.ExecContext(ctx, `UPDATE journal_receipts SET state=? WHERE seq=? AND message_id=? AND digest=? AND state=?`,
-		state, x.Seq, x.Envelope.MessageID, x.Digest, x.State)
+	res, err := tx.ExecContext(ctx, `UPDATE journal_receipts SET state=? WHERE seq=? AND message_id=? AND digest=? AND state=? AND (?<>'AUTHORIZED' OR `+receiptJobOpen+`)`,
+		state, x.Seq, x.Envelope.MessageID, x.Digest, x.State, state)
 	if err != nil {
 		return classify(err)
 	}
@@ -102,7 +102,7 @@ func (r *Receiver) ApplyControl(ctx context.Context, x Receipt, state string, hi
 func (r *Receiver) HistoricalAck(ctx context.Context, id string) (bool, error) {
 	var allowed bool
 	err := r.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM journal_receipts j JOIN journal_control c USING(seq)
-  WHERE j.message_id=? AND c.historical=1 AND j.state IN ('VOID','UNCERTAIN','REPORT_PENDING','DONE'))`, id).Scan(&allowed)
+  WHERE j.message_id=? AND c.historical=1 AND j.state IN ('VOID','UNCERTAIN','REPORT_PENDING','DONE','STOPPED_BEFORE_START'))`, id).Scan(&allowed)
 	return allowed, classify(err)
 }
 

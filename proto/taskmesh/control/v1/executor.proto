@@ -9,6 +9,8 @@ service ExecutorControl {
   rpc ReconcileExecution(CommandReceipt) returns (ReceiptDecision);
   rpc AuthorizeStart(AuthorizeStartRequest) returns (StartGrant);
   rpc ReportExecution(ReportExecutionRequest) returns (ReportExecutionReceipt);
+  rpc GetExecutionControl(ExecutionControlRequest) returns (ExecutionControlReply);
+  rpc ReportStopEvidence(StopEvidenceRequest) returns (StopEvidenceReceipt);
 }
 
 message RegisterExecutorRequest {
@@ -106,5 +108,54 @@ message ReportExecutionReceipt {
   int64 report_seq = 2;
   bytes report_sha256 = 3;
   string conclusion = 4;
+  bool replayed = 5;
+}
+
+// 每轮从 0 开始。游标仅用于本轮翻页，避免漏掉稍后提交但 attempt_id 更小的停止意图。
+message ExecutionControlRequest {
+  SessionIdentity session = 1;
+  int64 after_attempt_id = 2;
+  uint32 limit = 3;
+  // WP2 模式以候选 Attempt 分页，允许空页继续。兼容旧客户端的命中分页。
+  bool bounded_scan = 4;
+  int64 through_attempt_id = 5;
+  repeated int64 priority_attempt_ids = 6;
+}
+
+message ExecutionStopIntent {
+  int64 job_id = 1;
+  int64 execution_unit_id = 2;
+  int64 attempt_id = 3;
+  int64 original_epoch = 4;
+  string original_instance_id = 5;
+  // 仅供停止和核对；空值表示该 attempt 从未获得启动授权。
+  string historical_launch_id = 6;
+  string stop_request_id = 7;
+  int64 stop_version = 8;
+  string reason = 9;
+  string source = 10;
+  string accepted_at = 11;
+}
+
+message ExecutionControlReply {
+  repeated ExecutionStopIntent intents = 1;
+  int64 next_after_attempt_id = 2;
+  int64 through_attempt_id = 3;
+  repeated ExecutionStopIntent priority_intents = 4;
+}
+
+// 正文为 Executor 持久的原始 v1 JSON。提交会话不参与正文摘要。
+message StopEvidenceRequest {
+  SessionIdentity session = 1;
+  string evidence_id = 2;
+  bytes body = 3;
+  bytes sha256 = 4;
+}
+
+message StopEvidenceReceipt {
+  string evidence_id = 1;
+  int64 attempt_id = 2;
+  bytes sha256 = 3;
+  string decision = 4;
   bool replayed = 5;
 }

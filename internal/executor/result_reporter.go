@@ -26,6 +26,37 @@ type reporterStats struct {
 }
 
 func (c *CommandControl) reportResults(ctx context.Context, workers int, stats *reporterStats, log *slog.Logger, revoke func()) {
+	nextLog := time.Now().Add(5 * time.Second)
+	reportLoop(ctx, workers, journal.MaxBatch, stats, log, revoke, c.journal.ReportScanBound,
+		func(work context.Context, after, through, now int64, limit int) ([]journal.ReportCandidate, error) {
+			if time.Now().After(nextLog) {
+				count, oldest, err := c.journal.ReportBacklog(work)
+				var age time.Duration
+				if oldest > 0 {
+					age = max(0, time.Since(time.UnixMicro(oldest)))
+				}
+				var size int64
+				for _, suffix := range []string{"", "-wal"} {
+					if info, e := os.Stat(c.journal.Path() + suffix); e == nil {
+						size += info.Size()
+					}
+				}
+				log.Info("result_reporter_progress", "pending", count, "oldest_ms", age.Milliseconds(), "journal_bytes", size,
+					"scanned", stats.scanned.Load(), "accepted", stats.accepted.Load(), "confirmed", stats.confirmed.Load(), "replayed", stats.replays.Load(),
+					"retries", stats.retries.Load(), "blocked", stats.blocked.Load(), "in_flight", stats.active.Load(), "peak", stats.peak.Load(), "error", err)
+				nextLog = time.Now().Add(5 * time.Second)
+			}
+			return c.journal.DueReports(work, after, through, now, limit)
+		}, func(work context.Context, x journal.ReportCandidate, lost func()) {
+			c.reportOne(work, x, stats, log, lost)
+		})
+}
+
+// reportLoop 让两条独立持久回传共用有界执行规则，各自保有 Worker 和高水位。
+func reportLoop(ctx context.Context, workers, limit int, stats *reporterStats, log *slog.Logger, revoke func(),
+	bound func(context.Context) (int64, error),
+	scan func(context.Context, int64, int64, int64, int) ([]journal.ReportCandidate, error),
+	submit func(context.Context, journal.ReportCandidate, func())) {
 	work, cancel := context.WithCancel(ctx)
 	defer cancel()
 	in := make(chan journal.ReportCandidate)
@@ -33,39 +64,20 @@ func (c *CommandControl) reportResults(ctx context.Context, workers int, stats *
 	for range workers {
 		pool.Go(func() {
 			for x := range in {
-				c.reportOne(work, x, stats, log, func() { cancel(); revoke() })
+				submit(work, x, func() { cancel(); revoke() })
 				batch.Done()
 			}
 		})
 	}
 	defer func() { close(in); pool.Wait() }()
 	var after, through int64
-	nextLog := time.Now().Add(5 * time.Second)
 	for work.Err() == nil {
-		now := time.Now()
-		if now.After(nextLog) {
-			count, oldest, err := c.journal.ReportBacklog(work)
-			var age time.Duration
-			if oldest > 0 {
-				age = max(0, now.Sub(time.UnixMicro(oldest)))
-			}
-			var size int64
-			for _, suffix := range []string{"", "-wal"} {
-				if info, e := os.Stat(c.journal.Path() + suffix); e == nil {
-					size += info.Size()
-				}
-			}
-			log.Info("result_reporter_progress", "pending", count, "oldest_ms", age.Milliseconds(), "journal_bytes", size, "scanned", stats.scanned.Load(),
-				"accepted", stats.accepted.Load(), "confirmed", stats.confirmed.Load(), "replayed", stats.replays.Load(), "retries", stats.retries.Load(),
-				"blocked", stats.blocked.Load(), "in_flight", stats.active.Load(), "peak", stats.peak.Load(), "error", err)
-			nextLog = now.Add(5 * time.Second)
-		}
 		if after == 0 {
 			var err error
-			through, err = c.journal.ReportScanBound(work)
+			through, err = bound(work)
 			if err != nil {
 				if work.Err() == nil {
-					log.Warn("result_report_bound_failed", "error", err)
+					log.Warn("report_bound_failed", "error", err)
 				}
 				if !waitSession(work, 250*time.Millisecond) {
 					return
@@ -73,9 +85,9 @@ func (c *CommandControl) reportResults(ctx context.Context, workers int, stats *
 				continue
 			}
 		}
-		page, err := c.journal.DueReports(work, after, through, now.UnixMicro(), journal.MaxBatch)
+		page, err := scan(work, after, through, time.Now().UnixMicro(), limit)
 		if err != nil && work.Err() == nil {
-			log.Warn("result_report_scan_failed", "error", err)
+			log.Warn("report_scan_failed", "error", err)
 		}
 		for _, x := range page {
 			batch.Add(1)
@@ -88,7 +100,7 @@ func (c *CommandControl) reportResults(ctx context.Context, workers int, stats *
 			}
 		}
 		batch.Wait()
-		if len(page) < journal.MaxBatch || after >= through {
+		if len(page) < limit || after >= through {
 			after = 0
 			if !waitSession(work, 250*time.Millisecond) {
 				return
@@ -135,6 +147,10 @@ func (c *CommandControl) reportOne(ctx context.Context, x journal.ReportCandidat
 			}
 		}
 	}
+	handleReportFailure(ctx, x, err, stats, log, lost, c.journal.DeferReport)
+}
+
+func handleReportFailure(ctx context.Context, x journal.ReportCandidate, err error, stats *reporterStats, log *slog.Logger, lost func(), deferReport func(context.Context, int64, int64, string, bool) error) {
 	if currentSessionError(err) {
 		lost()
 		return
@@ -142,7 +158,7 @@ func (c *CommandControl) reportOne(ctx context.Context, x journal.ReportCandidat
 	if ctx.Err() != nil {
 		return
 	}
-	permanent := errors.Is(err, errInvalidReport) || errors.Is(err, journal.ErrInvalidReceipt)
+	permanent := errors.Is(err, errInvalidReport) || errors.Is(err, journal.ErrInvalidReceipt) || errors.Is(err, journal.ErrStopConflict)
 	switch status.Code(err) {
 	case codes.AlreadyExists, codes.InvalidArgument, codes.PermissionDenied, codes.NotFound, codes.FailedPrecondition:
 		permanent = true
@@ -159,7 +175,7 @@ func (c *CommandControl) reportOne(ctx context.Context, x journal.ReportCandidat
 	if len(diagnostic) > 1024 {
 		diagnostic = diagnostic[:1024]
 	}
-	if saveErr := c.journal.DeferReport(ctx, x.Seq, next, diagnostic, permanent); saveErr != nil {
+	if saveErr := deferReport(ctx, x.Seq, next, diagnostic, permanent); saveErr != nil {
 		log.Warn("result_report_retry_write_failed", "seq", x.Seq, "error", saveErr)
 	}
 	log.Warn("result_report_deferred", "seq", x.Seq, "permanent", permanent, "error", err)

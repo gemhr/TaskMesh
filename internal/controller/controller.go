@@ -8,6 +8,8 @@ import (
 
 	pb "github.com/gemhr/TaskMesh/gen/taskmesh/control/v1"
 	"github.com/gemhr/TaskMesh/internal/config"
+	"github.com/gemhr/TaskMesh/internal/controller/aggregation"
+	"github.com/gemhr/TaskMesh/internal/controller/jobstop"
 	"github.com/gemhr/TaskMesh/internal/controller/session"
 	"github.com/gemhr/TaskMesh/internal/platform/broker"
 	"github.com/gemhr/TaskMesh/internal/platform/control"
@@ -46,6 +48,15 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	if address == "" {
 		address = "127.0.0.1:9090"
 	}
+	sweepCtx, stopSweep := context.WithCancel(ctx)
+	sweepDone := make(chan struct{})
+	go func() {
+		defer close(sweepDone)
+		jobstop.New(db).RunSweep(sweepCtx, log)
+	}()
+	lifecycleDone := make(chan struct{})
+	go func() { defer close(lifecycleDone); aggregation.RunLifecycle(sweepCtx, db, log) }()
+	defer func() { stopSweep(); <-sweepDone; <-lifecycleDone }()
 	err = control.Serve(ctx, address, cfg.ShutdownTimeout, func(address string) {
 		log.Info("service_started", "grpc_address", address, "mysql", "connected", "rabbitmq", "connected")
 	}, func(server *grpc.Server) { pb.RegisterExecutorControlServer(server, session.New(db)) })

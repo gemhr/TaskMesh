@@ -138,7 +138,7 @@ func TestSharedJobLockCompetesWithStop(t *testing.T) {
 	started := time.Now()
 	stop := make(chan error, 1)
 	go func() {
-		_, err := s.db.ExecContext(ctx, "UPDATE jobs SET status='FAILING',stop_reason='fixture T11' WHERE id=?", job)
+		_, err := s.FailPermanently(ctx, job, "confirmed-t11", "required generation permanently failed", &c)
 		stop <- err
 	}()
 	waitForRowLock(t, ctx, s.db)
@@ -152,7 +152,12 @@ func TestSharedJobLockCompetesWithStop(t *testing.T) {
 	close(release[1])
 	must(t, <-results[1])
 	must(t, <-stop)
-	t.Logf("两笔 T3 同时持共享锁，排他停止等待 %s", time.Since(started))
+	var state, batch string
+	must(t, s.db.QueryRowContext(ctx, `SELECT j.status,b.status FROM jobs j JOIN job_batches b ON b.job_id=j.id WHERE j.id=? AND b.batch_no=?`, job, c.BatchNo).Scan(&state, &batch))
+	if state != "FAILING" || batch != "FAILED" {
+		t.Fatal(state, batch)
+	}
+	t.Logf("两笔 T3 提交后 T11 提交，排他停止等待 %s，Job=%s Batch=%s", time.Since(started), state, batch)
 	if _, err = s.Claim(ctx, job, "late", time.Minute); !errors.Is(err, ErrStopped) {
 		t.Fatalf("迟到认领: %v", err)
 	}

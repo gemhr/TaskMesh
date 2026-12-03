@@ -44,6 +44,23 @@ type ExecutionReport struct {
 	AcceptedAt      time.Time
 }
 
+type ExecutionSafetyEvidence struct {
+	AttemptID        int64
+	EvidenceID       string
+	LaunchID         string
+	VolumeID         string
+	OriginalEpoch    int64
+	OriginalInstance string
+	AcceptedEpoch    int64
+	Version          int8
+	Kind             string
+	Decision         string
+	Body             []byte
+	Digest           []byte
+	AcceptedAt       time.Time
+	DecidedAt        sql.NullTime
+}
+
 type ExecutionStartGrant struct {
 	AttemptID int64
 	RequestID string
@@ -100,6 +117,18 @@ type JobBatch struct {
 	Owner           sql.NullString
 	ClaimGeneration int64
 	LeaseUntil      sql.NullTime
+}
+
+type JobStop struct {
+	JobID       int64
+	RequestID   []byte
+	Version     int64
+	Source      string
+	Reason      string
+	AcceptedAt  time.Time
+	ScopeClosed bool
+	SweepAfter  int64
+	SweepDone   bool
 }
 
 type Manifest struct {

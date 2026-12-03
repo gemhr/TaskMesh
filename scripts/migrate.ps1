@@ -17,6 +17,9 @@ try {
                 */008_outbox_retry.sql)
                     applied=$(run_mysql -Nse "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=\"outbox_events\" AND COLUMN_NAME=\"retry_count\"")
                     if [ "$applied" = 1 ]; then continue; fi ;;
+                */013_execution_safety.sql)
+                    applied=$(run_mysql -Nse "SELECT COUNT(*) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=\"jobs\" AND INDEX_NAME=\"lifecycle_job_status\" AND SEQ_IN_INDEX=1")
+                    if [ "$applied" = 1 ]; then continue; fi ;;
             esac
             run_mysql < "$f"
         done

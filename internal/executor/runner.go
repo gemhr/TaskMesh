@@ -46,6 +46,10 @@ type runSpec struct {
 }
 
 func runExternal(ctx context.Context, spec runSpec, dir, launch string, start func(*exec.Cmd) error, running func(int) error, stopping func(string) error) journal.ExecutionResult {
+	return runExternalObserved(ctx, spec, dir, launch, start, running, stopping, &journal.ProcessObservation{})
+}
+
+func runExternalObserved(ctx context.Context, spec runSpec, dir, launch string, start func(*exec.Cmd) error, running func(int) error, stopping func(string) error, observed *journal.ProcessObservation) journal.ExecutionResult {
 	r := journal.ExecutionResult{Outcome: "START_FAILED", ExitCode: -1, GroupStopped: true}
 	stdout, err := executionLog(dir, "stdout.log")
 	if err != nil {
@@ -69,6 +73,7 @@ func runExternal(ctx context.Context, spec runSpec, dir, launch string, start fu
 		return r
 	}
 	r.GroupStopped = false
+	observed.PID = cmd.Process.Pid
 	runCtx, cancel := context.WithTimeout(ctx, spec.timeout)
 	defer cancel()
 	pending := make(chan error, 1)
@@ -78,15 +83,25 @@ func runExternal(ctx context.Context, spec runSpec, dir, launch string, start fu
 		cancel()
 	}
 	select {
-	case observed := <-pending:
-		if observed == nil {
+	case waitObservation := <-pending:
+		if waitObservation == nil {
 			// 已退出的直接子进程仍未回收，进程组标识尚未复用。
-			terminateProcess(cmd, true)
+			observed.KillSent = terminateProcess(cmd, true)
 		} else {
-			runErr = observed
+			runErr = waitObservation
 			_ = cmd.Process.Kill()
 		}
 	case <-runCtx.Done():
+		// 若根进程已经自然退出，保留它的结论，即便取消同时就绪。
+		if runErr == nil && processExited(cmd) {
+			if err = <-pending; err == nil {
+				observed.KillSent = terminateProcess(cmd, true)
+			} else {
+				runErr = err
+				_ = cmd.Process.Kill()
+			}
+			break
+		}
 		reason := "CANCELLED"
 		if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
 			reason = "TIMEOUT"
@@ -97,10 +112,19 @@ func runExternal(ctx context.Context, spec runSpec, dir, launch string, start fu
 		if err = stopping(reason); err != nil {
 			reason = "STOP_FACT_FAILED"
 		}
-		terminateProcess(cmd, false)
+		if runErr == nil && processExited(cmd) {
+			if err = <-pending; err == nil {
+				observed.KillSent = terminateProcess(cmd, true)
+			} else {
+				runErr = err
+				_ = cmd.Process.Kill()
+			}
+			break
+		}
+		observed.TermSent = terminateProcess(cmd, false)
 		timer := time.NewTimer(500 * time.Millisecond)
 		<-timer.C
-		terminateProcess(cmd, true)
+		observed.KillSent = terminateProcess(cmd, true)
 		<-pending
 		r.Outcome = reason
 	}
@@ -123,6 +147,11 @@ func runExternal(ctx context.Context, spec runSpec, dir, launch string, start fu
 	}
 	if runErr != nil {
 		r.Outcome = "START_FACT_FAILED"
+	} else {
+		observed.RootExited = cmd.ProcessState != nil
+		observed.RootReaped = cmd.ProcessState != nil
+		observed.GroupGone = r.GroupStopped
+		observed.ObservedUS = time.Now().UnixMicro()
 	}
 	r.Truncated = stdout.truncated || stderr.truncated
 	if errors.Join(stdout.err, stderr.err, stdout.f.Sync(), stderr.f.Sync()) != nil {

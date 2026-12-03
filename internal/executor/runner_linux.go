@@ -13,17 +13,22 @@ func configureProcess(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 }
 
-func terminateProcess(cmd *exec.Cmd, force bool) {
+func terminateProcess(cmd *exec.Cmd, force bool) bool {
 	// Waitid 的 WNOWAIT 保留直接子进程的 PID，直到管理者完成信号发送。
 	signal := syscall.SIGTERM
 	if force {
 		signal = syscall.SIGKILL
 	}
-	_ = syscall.Kill(-cmd.Process.Pid, signal)
+	return syscall.Kill(-cmd.Process.Pid, signal) == nil
 }
 
 func processTreeGone(cmd *exec.Cmd) bool {
 	return errors.Is(syscall.Kill(-cmd.Process.Pid, 0), syscall.ESRCH)
+}
+
+func processExited(cmd *exec.Cmd) bool {
+	var info unix.Siginfo
+	return unix.Waitid(unix.P_PID, cmd.Process.Pid, &info, unix.WEXITED|unix.WNOWAIT|unix.WNOHANG, nil) == nil && info.Signo != 0
 }
 
 func observeProcess(cmd *exec.Cmd) error {

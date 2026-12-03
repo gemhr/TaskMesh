@@ -42,7 +42,7 @@ func (r *Receiver) BeginExecution(ctx context.Context, seq int64, launch, instan
 	}
 	defer tx.Rollback()
 	n, err := tx.ExecContext(ctx, `UPDATE journal_receipts SET state='LAUNCH_INTENT'
- WHERE seq=? AND state='AUTHORIZED' AND EXISTS(SELECT 1 FROM journal_control
+ WHERE seq=? AND state='AUTHORIZED' AND `+receiptJobOpen+` AND EXISTS(SELECT 1 FROM journal_control
  WHERE seq=? AND launch_id=? AND blocked_reason IS NULL)`, seq, seq, launch)
 	if err = executionChanged(n, err); err != nil {
 		return err
@@ -69,7 +69,7 @@ func executionChanged(result interface{ RowsAffected() (int64, error) }, err err
 func (r *Receiver) ExecutionOpen(ctx context.Context, seq int64, launch string) (bool, error) {
 	var ok bool
 	err := r.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM journal_receipts j JOIN journal_execution x USING(seq)
- WHERE j.seq=? AND x.launch_id=? AND j.state='LAUNCH_INTENT' AND x.stop_reason IS NULL)`, seq, launch).Scan(&ok)
+ WHERE j.seq=? AND x.launch_id=? AND j.state='LAUNCH_INTENT' AND x.stop_reason IS NULL AND NOT EXISTS(SELECT 1 FROM journal_job_stops s WHERE s.job_id=json_extract(CAST(j.body AS TEXT),'$.manifest_id')))`, seq, launch).Scan(&ok)
 	return ok, classify(err)
 }
 
@@ -84,7 +84,7 @@ func (r *Receiver) ExecutionStarted(ctx context.Context, seq int64, launch strin
 		return classify(err)
 	}
 	defer tx.Rollback()
-	if err = executionChanged(tx.ExecContext(ctx, `UPDATE journal_execution SET pid=?,started_us=? WHERE seq=? AND launch_id=? AND pid IS NULL`, pid, now, seq, launch)); err != nil {
+	if err = executionChanged(tx.ExecContext(ctx, `UPDATE journal_execution SET pid=?,started_us=? WHERE seq=? AND launch_id=? AND pid IS NULL AND start_suppressed=0`, pid, now, seq, launch)); err != nil {
 		return err
 	}
 	if err = executionChanged(tx.ExecContext(ctx, `UPDATE journal_receipts SET state='RUNNING' WHERE seq=? AND state='LAUNCH_INTENT'`, seq)); err != nil {
@@ -96,6 +96,23 @@ func (r *Receiver) ExecutionStarted(ctx context.Context, seq int64, launch strin
 type ExecutionResult = result.ExecutionResult
 
 func (r *Receiver) FinishExecution(ctx context.Context, seq int64, launch string, result ExecutionResult) error {
+	return r.finishExecution(ctx, seq, launch, result, ProcessObservation{}, false)
+}
+
+// FinishObservedExecution 保存上报结果及独立的 Runner 观察证据。
+func (r *Receiver) FinishObservedExecution(ctx context.Context, seq int64, launch string, result ExecutionResult, observation ProcessObservation) error {
+	return r.finishExecution(ctx, seq, launch, result, observation, false)
+}
+
+// FinishBeforeStart 仅由本进程已确定 Start 调用未发生的 Worker 使用。
+func (r *Receiver) FinishBeforeStart(ctx context.Context, seq int64, launch string, verdict ExecutionResult) error {
+	if verdict.Outcome != "START_FAILED" || !verdict.GroupStopped {
+		return ErrStopConflict
+	}
+	return r.finishExecution(ctx, seq, launch, verdict, ProcessObservation{}, true)
+}
+
+func (r *Receiver) finishExecution(ctx context.Context, seq int64, launch string, result ExecutionResult, observation ProcessObservation, beforeStart bool) error {
 	body, err := json.Marshal(result)
 	if err != nil {
 		return err
@@ -117,6 +134,16 @@ func (r *Receiver) FinishExecution(ctx context.Context, seq int64, launch string
 	if err = executionChanged(tx.ExecContext(ctx, `UPDATE journal_receipts SET state=? WHERE seq=? AND state IN ('LAUNCH_INTENT','RUNNING')`, state, seq)); err != nil {
 		return err
 	}
+	if beforeStart {
+		if err = r.recordPreStartFailure(ctx, tx, seq, launch); err != nil {
+			return err
+		}
+	}
+	if observation.PID > 0 && observation.RootExited && observation.RootReaped && observation.GroupGone && result.GroupStopped {
+		if err = r.recordOSObservation(ctx, tx, seq, launch, observation); err != nil {
+			return err
+		}
+	}
 	return classify(tx.Commit())
 }
 
@@ -128,10 +155,11 @@ func (r *Receiver) RecoverExecutions(ctx context.Context) error {
 	}
 	defer tx.Rollback()
 	if _, err = tx.ExecContext(ctx, `UPDATE journal_execution SET stop_reason=coalesce(stop_reason,'restart requires reconciliation')
- WHERE seq IN (SELECT seq FROM journal_receipts WHERE state IN ('LAUNCH_INTENT','RUNNING'))`); err != nil {
+ WHERE start_suppressed=0 AND seq IN (SELECT seq FROM journal_receipts WHERE state IN ('LAUNCH_INTENT','RUNNING'))`); err != nil {
 		return classify(err)
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE journal_receipts SET state='UNCERTAIN' WHERE state IN ('LAUNCH_INTENT','RUNNING')`); err != nil {
+	if _, err = tx.ExecContext(ctx, `UPDATE journal_receipts SET state='UNCERTAIN' WHERE state IN ('LAUNCH_INTENT','RUNNING')
+ AND EXISTS(SELECT 1 FROM journal_execution x WHERE x.seq=journal_receipts.seq AND x.start_suppressed=0)`); err != nil {
 		return classify(err)
 	}
 	return classify(tx.Commit())

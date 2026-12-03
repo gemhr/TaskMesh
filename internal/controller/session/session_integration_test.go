@@ -38,7 +38,7 @@ func must(t *testing.T, err error) {
 func real(t *testing.T) (context.Context, *sql.DB, string) {
 	t.Helper()
 	dir := os.Getenv("TASKMESH_SESSION_EVIDENCE")
-	if dir == "" || !strings.HasPrefix(os.Getenv("TASKMESH_SESSION_BROKER"), "tm-stage6-wp") && !strings.HasPrefix(os.Getenv("TASKMESH_SESSION_BROKER"), "tm-stage7-wp") {
+	if dir == "" || !strings.HasPrefix(os.Getenv("TASKMESH_SESSION_BROKER"), "tm-stage6-wp") && !strings.HasPrefix(os.Getenv("TASKMESH_SESSION_BROKER"), "tm-stage7-wp") && !strings.HasPrefix(os.Getenv("TASKMESH_SESSION_BROKER"), "tm-stage8-wp1-") && !strings.HasPrefix(os.Getenv("TASKMESH_SESSION_BROKER"), "tm-stage8-wp2-") && !strings.HasPrefix(os.Getenv("TASKMESH_SESSION_BROKER"), "tm-stage8-wp3-") {
 		t.Skip("需要 Stage6 隔离基础设施")
 	}
 	ctx, stop := context.WithTimeout(context.Background(), 2*time.Minute)

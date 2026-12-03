@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"log/slog"
+	"sync"
 	"time"
 
 	pb "github.com/gemhr/TaskMesh/gen/taskmesh/control/v1"
@@ -16,10 +17,12 @@ import (
 
 // CommandControl shares the resident gRPC connection and cancels with session authority.
 type CommandControl struct {
-	authority context.Context
-	client    pb.ExecutorControlClient
-	identity  *pb.SessionIdentity
-	journal   *journal.Receiver
+	authority       context.Context
+	client          pb.ExecutorControlClient
+	identity        *pb.SessionIdentity
+	journal         *journal.Receiver
+	startGates      [64]sync.Mutex
+	activeExecution sync.Map
 }
 
 func NewCommandControl(authority context.Context, client pb.ExecutorControlClient, store *journal.Receiver, identity *pb.SessionIdentity) *CommandControl {
@@ -96,6 +99,13 @@ func (c *CommandControl) AuthorizeStart(ctx context.Context, x journal.Receipt) 
 	}
 	if x.Envelope.Epoch != c.identity.SessionEpoch || (x.State != "REGISTERED" && x.State != "AUTHORIZED") {
 		return nil, time.Time{}, errors.New("无效的本地授权候选")
+	}
+	stopped, err := c.journal.JobStopped(ctx, x.Envelope.ManifestID)
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	if stopped {
+		return nil, time.Time{}, journal.ErrJobStopped
 	}
 	digest := sha256.Sum256([]byte(c.identity.VolumeId + ":" + x.Envelope.MessageID))
 	requestID := hex.EncodeToString(digest[:16])

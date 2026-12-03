@@ -69,10 +69,11 @@ SET o.status=sqlc.arg(new_status), o.owner=NULL, o.lease_until=NULL,
 WHERE o.message_id=sqlc.arg(message_id) AND o.status='CLAIMED'
  AND o.owner=sqlc.arg(expected_owner) AND o.claim_generation=sqlc.arg(expected_generation)
  AND o.lease_until>TIMESTAMPADD(MICROSECOND, MICROSECOND(CURRENT_TIMESTAMP(6)), UTC_TIMESTAMP())
- AND o.command_kind='EXECUTE' AND a.status='ASSIGNED'
+ AND o.command_kind='EXECUTE' AND ((a.status='ASSIGNED'
  AND u.current_attempt_id=a.id AND u.status='DISPATCHED' AND u.kind='INDEPENDENT'
  AND j.stop_reason IS NULL AND j.status IN ('GENERATING','ACTIVE')
- AND n.session_epoch=a.executor_session_epoch AND n.lease_until>TIMESTAMPADD(MICROSECOND, MICROSECOND(CURRENT_TIMESTAMP(6)), UTC_TIMESTAMP());
+ AND n.session_epoch=a.executor_session_epoch AND n.lease_until>TIMESTAMPADD(MICROSECOND, MICROSECOND(CURRENT_TIMESTAMP(6)), UTC_TIMESTAMP()))
+ OR (sqlc.arg(new_status)='PUBLISHED' AND EXISTS (SELECT 1 FROM job_stops s WHERE s.job_id=j.id)));
 
 
 

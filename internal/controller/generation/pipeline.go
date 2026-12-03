@@ -201,6 +201,10 @@ func (s *Service) runBatch(ctx context.Context, control *sql.DB, jobID int64, ba
 		if err == nil {
 			return result, nil
 		}
+		if errors.Is(err, errPermanentPlan) {
+			_, failErr := s.FailPermanently(ctx, jobID, fmt.Sprintf("batch-%d", batch), errPermanentPlan.Error(), &claim)
+			return result, errors.Join(err, failErr)
+		}
 		if errors.Is(err, ErrClaim) && transient < 4 {
 			claim = Claim{}
 		} else if !(retryableMySQL(err) || errors.Is(err, ErrCommitUnknown)) || transient >= 4 {
