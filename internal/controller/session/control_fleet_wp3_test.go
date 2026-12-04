@@ -17,6 +17,7 @@ import (
 	"github.com/gemhr/TaskMesh/internal/controller/generation"
 	"github.com/gemhr/TaskMesh/internal/controller/jobstop"
 	"github.com/gemhr/TaskMesh/internal/controller/outbox"
+	"github.com/gemhr/TaskMesh/internal/controller/scheduler"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -62,9 +63,14 @@ func jitterFleet(base time.Duration) time.Duration {
 	return base - d + time.Duration(rand.Int64N(2*int64(d)+1))
 }
 
-func TestControlFleetWP3(t *testing.T) {
+func TestControlFleetWP3(t *testing.T) { runControlFleetWP3(t, false) }
+
+func TestEnvironmentSequenceMixed(t *testing.T) { runControlFleetWP3(t, true) }
+
+func runControlFleetWP3(t *testing.T, resources bool) {
 	ctx, db, dir := real(t)
-	address := serveFixture(t, ctx, New(db))
+	service := New(db)
+	address := serveFixture(t, ctx, service)
 	const nodes = 3000
 	var clients [16]pb.ExecutorControlClient
 	for i := range clients {
@@ -147,12 +153,23 @@ func TestControlFleetWP3(t *testing.T) {
 	lifecycle.Go(func() { jobstop.New(db).RunSweep(lifecycleCtx, lg) })
 	lifecycle.Go(func() { aggregation.RunLifecycle(lifecycleCtx, db, lg) })
 	defer func() { halt(); lifecycle.Wait() }()
+	var resourceRun *mixedSequence
+	if resources {
+		resourceRun = prepareMixedSequence(t, ctx, db, auth)
+		lifecycle.Go(func() { scheduler.New(db).Run(lifecycleCtx, lg) })
+		lifecycle.Go(func() { service.RunResourceSettlement(lifecycleCtx, lg) })
+	}
 	timedSpan := 60 * time.Second
 	var heartstats, controlstats, t7stats, t8stats, t10stats, prioritystats, stopstats, starters, reads fleetSamples
 	poolBefore := db.Stats()
 	start := time.Now()
 	endFleet := start.Add(timedSpan)
 	var workers sync.WaitGroup
+	var resourceDone chan struct{}
+	if resourceRun != nil {
+		resourceDone = make(chan struct{})
+		go func() { defer close(resourceDone); resourceRun.run(t, ctx, db, dir, host, start, endFleet) }()
+	}
 	waitUntil := func(when time.Time) bool {
 		if !when.Before(endFleet) {
 			return false
@@ -322,6 +339,9 @@ func TestControlFleetWP3(t *testing.T) {
 	t.Logf("fleet heartbeat=%d/%d control=%d/%d T8=%d T10=%d expired=%d epochs=%d illegal=%d", heartstats.OK, heartstats.Attempts, controlstats.OK, controlstats.Attempts, reportCount, proofCount, expired, epochs, illegal)
 	if finalReports != len(reports) || finalProofs != len(proofs) {
 		t.Fatal(finalReports, finalProofs, drainT8.RC, drainT10.RC)
+	}
+	if resourceDone != nil {
+		<-resourceDone
 	}
 	if illegal != 0 || epochs != 0 || len(prioritystats.RC) > 0 {
 		t.Fatal(illegal, epochs, prioritystats.RC)

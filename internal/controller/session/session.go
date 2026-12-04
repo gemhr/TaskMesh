@@ -22,9 +22,10 @@ const leaseSeconds = 15
 
 type Service struct {
 	pb.UnimplementedExecutorControlServer
-	db          *sql.DB
-	gate        chan struct{}
-	commandGate chan struct{}
+	db                   *sql.DB
+	gate                 chan struct{}
+	commandGate          chan struct{}
+	resourceLeaseSeconds int
 }
 
 func New(db *sql.DB) *Service {
@@ -33,7 +34,7 @@ func New(db *sql.DB) *Service {
 	if limit > 0 {
 		commandSlots = min(commandSlots, max(1, limit-2))
 	}
-	return &Service{db: db, gate: make(chan struct{}, 64), commandGate: make(chan struct{}, commandSlots)}
+	return &Service{db: db, gate: make(chan struct{}, 64), commandGate: make(chan struct{}, commandSlots), resourceLeaseSeconds: 900}
 }
 
 func (s *Service) RegisterExecutor(ctx context.Context, r *pb.RegisterExecutorRequest) (*pb.ExecutorSession, error) {

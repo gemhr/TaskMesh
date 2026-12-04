@@ -27,6 +27,7 @@ const (
 	ExecutorControl_ReportExecution_FullMethodName     = "/taskmesh.control.v1.ExecutorControl/ReportExecution"
 	ExecutorControl_GetExecutionControl_FullMethodName = "/taskmesh.control.v1.ExecutorControl/GetExecutionControl"
 	ExecutorControl_ReportStopEvidence_FullMethodName  = "/taskmesh.control.v1.ExecutorControl/ReportStopEvidence"
+	ExecutorControl_AccessResource_FullMethodName      = "/taskmesh.control.v1.ExecutorControl/AccessResource"
 )
 
 // ExecutorControlClient is the client API for ExecutorControl service.
@@ -41,6 +42,7 @@ type ExecutorControlClient interface {
 	ReportExecution(ctx context.Context, in *ReportExecutionRequest, opts ...grpc.CallOption) (*ReportExecutionReceipt, error)
 	GetExecutionControl(ctx context.Context, in *ExecutionControlRequest, opts ...grpc.CallOption) (*ExecutionControlReply, error)
 	ReportStopEvidence(ctx context.Context, in *StopEvidenceRequest, opts ...grpc.CallOption) (*StopEvidenceReceipt, error)
+	AccessResource(ctx context.Context, in *ResourceAccessRequest, opts ...grpc.CallOption) (*ResourceAccessReceipt, error)
 }
 
 type executorControlClient struct {
@@ -131,6 +133,16 @@ func (c *executorControlClient) ReportStopEvidence(ctx context.Context, in *Stop
 	return out, nil
 }
 
+func (c *executorControlClient) AccessResource(ctx context.Context, in *ResourceAccessRequest, opts ...grpc.CallOption) (*ResourceAccessReceipt, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ResourceAccessReceipt)
+	err := c.cc.Invoke(ctx, ExecutorControl_AccessResource_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // ExecutorControlServer is the server API for ExecutorControl service.
 // All implementations must embed UnimplementedExecutorControlServer
 // for forward compatibility.
@@ -143,6 +155,7 @@ type ExecutorControlServer interface {
 	ReportExecution(context.Context, *ReportExecutionRequest) (*ReportExecutionReceipt, error)
 	GetExecutionControl(context.Context, *ExecutionControlRequest) (*ExecutionControlReply, error)
 	ReportStopEvidence(context.Context, *StopEvidenceRequest) (*StopEvidenceReceipt, error)
+	AccessResource(context.Context, *ResourceAccessRequest) (*ResourceAccessReceipt, error)
 	mustEmbedUnimplementedExecutorControlServer()
 }
 
@@ -176,6 +189,9 @@ func (UnimplementedExecutorControlServer) GetExecutionControl(context.Context, *
 }
 func (UnimplementedExecutorControlServer) ReportStopEvidence(context.Context, *StopEvidenceRequest) (*StopEvidenceReceipt, error) {
 	return nil, status.Error(codes.Unimplemented, "method ReportStopEvidence not implemented")
+}
+func (UnimplementedExecutorControlServer) AccessResource(context.Context, *ResourceAccessRequest) (*ResourceAccessReceipt, error) {
+	return nil, status.Error(codes.Unimplemented, "method AccessResource not implemented")
 }
 func (UnimplementedExecutorControlServer) mustEmbedUnimplementedExecutorControlServer() {}
 func (UnimplementedExecutorControlServer) testEmbeddedByValue()                         {}
@@ -342,6 +358,24 @@ func _ExecutorControl_ReportStopEvidence_Handler(srv interface{}, ctx context.Co
 	return interceptor(ctx, in, info, handler)
 }
 
+func _ExecutorControl_AccessResource_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ResourceAccessRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ExecutorControlServer).AccessResource(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ExecutorControl_AccessResource_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ExecutorControlServer).AccessResource(ctx, req.(*ResourceAccessRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // ExecutorControl_ServiceDesc is the grpc.ServiceDesc for ExecutorControl service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -380,6 +414,10 @@ var ExecutorControl_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ReportStopEvidence",
 			Handler:    _ExecutorControl_ReportStopEvidence_Handler,
+		},
+		{
+			MethodName: "AccessResource",
+			Handler:    _ExecutorControl_AccessResource_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

@@ -28,8 +28,9 @@ var (
 )
 
 type Plan struct {
-	Items      []string `json:"items"`
-	ExecutorID string   `json:"executor_id"`
+	Items        []string          `json:"items"`
+	ExecutorID   string            `json:"executor_id"`
+	Environments []EnvironmentPlan `json:"environments,omitempty"`
 }
 
 type Service struct {
@@ -50,6 +51,9 @@ func NewProtocolExperiment(db *sql.DB, prepared bool) *Service {
 func New(db *sql.DB) *Service { return &Service{db: db} }
 
 func snapshot(plan Plan) ([]byte, string, error) {
+	if len(plan.Environments) > 0 {
+		return environmentSnapshot(plan)
+	}
 	if len(plan.Items) == 0 || len(plan.Items) > 2147483647 || !executorIDPattern.MatchString(plan.ExecutorID) {
 		return nil, "", errors.New("无效的独立任务计划")
 	}
@@ -136,15 +140,26 @@ func (s *Service) Initialize(ctx context.Context, jobID int64, plan Plan, batchS
 	if status != "ACCEPTED" {
 		return ErrStopped
 	}
-	if _, err = tx.ExecContext(ctx, "INSERT INTO manifests (job_id,digest,snapshot,item_count,batch_size) VALUES (?,?,?,?,?)", jobID, digest, string(body), len(plan.Items), batchSize); err != nil {
+	count := len(plan.Items)
+	if len(plan.Environments) > 0 {
+		versions := len(plan.Environments[0].Versions)
+		count = len(plan.Environments) * versions
+		batchSize = max(1, batchSize/versions) * versions
+	}
+	if _, err = tx.ExecContext(ctx, "INSERT INTO manifests (job_id,digest,snapshot,item_count,batch_size) VALUES (?,?,?,?,?)", jobID, digest, string(body), count, batchSize); err != nil {
 		return err
 	}
-	for start, no := 0, 0; start < len(plan.Items); no++ {
-		end := start + min(batchSize, len(plan.Items)-start)
+	for start, no := 0, 0; start < count; no++ {
+		end := start + min(batchSize, count-start)
 		if _, err = tx.ExecContext(ctx, "INSERT INTO job_batches (job_id,batch_no,range_start,range_end) VALUES (?,?,?,?)", jobID, no, start, end); err != nil {
 			return err
 		}
 		start = end
+	}
+	if len(plan.Environments) > 0 {
+		if err = initializeEnvironments(ctx, tx, jobID, string(body), batchSize, len(plan.Environments[0].Versions)); err != nil {
+			return err
+		}
 	}
 	if _, err = tx.ExecContext(ctx, "UPDATE jobs SET status='GENERATING' WHERE id=?", jobID); err != nil {
 		return err
@@ -214,16 +229,19 @@ func checkGenerating(ctx context.Context, tx *sql.Tx, jobID int64) error {
 }
 
 type Envelope struct {
-	Version    int    `json:"protocol_version"`
-	Kind       string `json:"command_kind"`
-	MessageID  string `json:"message_id"`
-	UnitID     int64  `json:"execution_unit_id"`
-	AttemptID  int64  `json:"attempt_id"`
-	ExecutorID string `json:"executor_id"`
-	Epoch      int64  `json:"executor_session_epoch"`
-	ManifestID int64  `json:"manifest_id"`
-	Digest     string `json:"manifest_digest"`
-	PlanKey    int    `json:"plan_key"`
+	Version       int    `json:"protocol_version"`
+	Kind          string `json:"command_kind"`
+	MessageID     string `json:"message_id"`
+	UnitID        int64  `json:"execution_unit_id"`
+	AttemptID     int64  `json:"attempt_id"`
+	ExecutorID    string `json:"executor_id"`
+	Epoch         int64  `json:"executor_session_epoch"`
+	ManifestID    int64  `json:"manifest_id"`
+	Digest        string `json:"manifest_digest"`
+	PlanKey       int    `json:"plan_key"`
+	ResourceID    int64  `json:"resource_id,omitempty"`
+	ResourceToken int64  `json:"resource_fencing_token,omitempty"`
+	CaseCount     int    `json:"case_count,omitempty"`
 }
 
 // Generate 写入业务事实和 DONE。已提交结果以 DONE 为准，重复调用安全。
@@ -298,6 +316,9 @@ func (s *Service) generate(ctx context.Context, claim Claim, beforeCommit func()
 			return errors.Join(errPermanentPlan, err)
 		}
 		node, items = plan.ExecutorID, len(plan.Items)
+		if len(plan.Environments) > 0 {
+			items = len(plan.Environments) * len(plan.Environments[0].Versions)
+		}
 		if measurement != nil {
 			measurement.SnapshotBytes = len(body)
 			measurement.Read = decodeStart.Sub(snapshotStart)
@@ -306,6 +327,9 @@ func (s *Service) generate(ctx context.Context, claim Claim, beforeCommit func()
 	}
 	if start < 0 || start >= end || end > items {
 		return errors.Join(errPermanentPlan, errors.New("批次超出快照范围"))
+	}
+	if node == "" {
+		return generateVersions(ctx, tx, claim, start, end, beforeCommit)
 	}
 	var epoch int64
 	err = tx.QueryRowContext(ctx, `SELECT session_epoch FROM executor_nodes WHERE id=? AND capabilities='INDEPENDENT'

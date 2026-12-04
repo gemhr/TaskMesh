@@ -1357,6 +1357,150 @@ func (x *StopEvidenceReceipt) GetReplayed() bool {
 	return false
 }
 
+type ResourceAccessRequest struct {
+	state                protoimpl.MessageState `protogen:"open.v1"`
+	Session              *SessionIdentity       `protobuf:"bytes,1,opt,name=session,proto3" json:"session,omitempty"`
+	JobId                int64                  `protobuf:"varint,2,opt,name=job_id,json=jobId,proto3" json:"job_id,omitempty"`
+	ExecutionUnitId      int64                  `protobuf:"varint,3,opt,name=execution_unit_id,json=executionUnitId,proto3" json:"execution_unit_id,omitempty"`
+	AttemptId            int64                  `protobuf:"varint,4,opt,name=attempt_id,json=attemptId,proto3" json:"attempt_id,omitempty"`
+	ResourceId           int64                  `protobuf:"varint,5,opt,name=resource_id,json=resourceId,proto3" json:"resource_id,omitempty"`
+	ResourceFencingToken int64                  `protobuf:"varint,6,opt,name=resource_fencing_token,json=resourceFencingToken,proto3" json:"resource_fencing_token,omitempty"`
+	LaunchId             string                 `protobuf:"bytes,7,opt,name=launch_id,json=launchId,proto3" json:"launch_id,omitempty"`
+	Renew                bool                   `protobuf:"varint,8,opt,name=renew,proto3" json:"renew,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
+}
+
+func (x *ResourceAccessRequest) Reset() {
+	*x = ResourceAccessRequest{}
+	mi := &file_taskmesh_control_v1_executor_proto_msgTypes[16]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ResourceAccessRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ResourceAccessRequest) ProtoMessage() {}
+
+func (x *ResourceAccessRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_taskmesh_control_v1_executor_proto_msgTypes[16]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ResourceAccessRequest.ProtoReflect.Descriptor instead.
+func (*ResourceAccessRequest) Descriptor() ([]byte, []int) {
+	return file_taskmesh_control_v1_executor_proto_rawDescGZIP(), []int{16}
+}
+
+func (x *ResourceAccessRequest) GetSession() *SessionIdentity {
+	if x != nil {
+		return x.Session
+	}
+	return nil
+}
+
+func (x *ResourceAccessRequest) GetJobId() int64 {
+	if x != nil {
+		return x.JobId
+	}
+	return 0
+}
+
+func (x *ResourceAccessRequest) GetExecutionUnitId() int64 {
+	if x != nil {
+		return x.ExecutionUnitId
+	}
+	return 0
+}
+
+func (x *ResourceAccessRequest) GetAttemptId() int64 {
+	if x != nil {
+		return x.AttemptId
+	}
+	return 0
+}
+
+func (x *ResourceAccessRequest) GetResourceId() int64 {
+	if x != nil {
+		return x.ResourceId
+	}
+	return 0
+}
+
+func (x *ResourceAccessRequest) GetResourceFencingToken() int64 {
+	if x != nil {
+		return x.ResourceFencingToken
+	}
+	return 0
+}
+
+func (x *ResourceAccessRequest) GetLaunchId() string {
+	if x != nil {
+		return x.LaunchId
+	}
+	return ""
+}
+
+func (x *ResourceAccessRequest) GetRenew() bool {
+	if x != nil {
+		return x.Renew
+	}
+	return false
+}
+
+type ResourceAccessReceipt struct {
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	LeaseRemainingMs int64                  `protobuf:"varint,1,opt,name=lease_remaining_ms,json=leaseRemainingMs,proto3" json:"lease_remaining_ms,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *ResourceAccessReceipt) Reset() {
+	*x = ResourceAccessReceipt{}
+	mi := &file_taskmesh_control_v1_executor_proto_msgTypes[17]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ResourceAccessReceipt) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ResourceAccessReceipt) ProtoMessage() {}
+
+func (x *ResourceAccessReceipt) ProtoReflect() protoreflect.Message {
+	mi := &file_taskmesh_control_v1_executor_proto_msgTypes[17]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ResourceAccessReceipt.ProtoReflect.Descriptor instead.
+func (*ResourceAccessReceipt) Descriptor() ([]byte, []int) {
+	return file_taskmesh_control_v1_executor_proto_rawDescGZIP(), []int{17}
+}
+
+func (x *ResourceAccessReceipt) GetLeaseRemainingMs() int64 {
+	if x != nil {
+		return x.LeaseRemainingMs
+	}
+	return 0
+}
+
 var File_taskmesh_control_v1_executor_proto protoreflect.FileDescriptor
 
 const file_taskmesh_control_v1_executor_proto_rawDesc = "" +
@@ -1510,7 +1654,20 @@ const file_taskmesh_control_v1_executor_proto_rawDesc = "" +
 	"attempt_id\x18\x02 \x01(\x03R\tattemptId\x12\x16\n" +
 	"\x06sha256\x18\x03 \x01(\fR\x06sha256\x12\x1a\n" +
 	"\bdecision\x18\x04 \x01(\tR\bdecision\x12\x1a\n" +
-	"\breplayed\x18\x05 \x01(\bR\breplayed2\xb7\x06\n" +
+	"\breplayed\x18\x05 \x01(\bR\breplayed\"\xc3\x02\n" +
+	"\x15ResourceAccessRequest\x12>\n" +
+	"\asession\x18\x01 \x01(\v2$.taskmesh.control.v1.SessionIdentityR\asession\x12\x15\n" +
+	"\x06job_id\x18\x02 \x01(\x03R\x05jobId\x12*\n" +
+	"\x11execution_unit_id\x18\x03 \x01(\x03R\x0fexecutionUnitId\x12\x1d\n" +
+	"\n" +
+	"attempt_id\x18\x04 \x01(\x03R\tattemptId\x12\x1f\n" +
+	"\vresource_id\x18\x05 \x01(\x03R\n" +
+	"resourceId\x124\n" +
+	"\x16resource_fencing_token\x18\x06 \x01(\x03R\x14resourceFencingToken\x12\x1b\n" +
+	"\tlaunch_id\x18\a \x01(\tR\blaunchId\x12\x14\n" +
+	"\x05renew\x18\b \x01(\bR\x05renew\"E\n" +
+	"\x15ResourceAccessReceipt\x12,\n" +
+	"\x12lease_remaining_ms\x18\x01 \x01(\x03R\x10leaseRemainingMs2\xa1\a\n" +
 	"\x0fExecutorControl\x12f\n" +
 	"\x10RegisterExecutor\x12,.taskmesh.control.v1.RegisterExecutorRequest\x1a$.taskmesh.control.v1.ExecutorSession\x12X\n" +
 	"\tHeartbeat\x12%.taskmesh.control.v1.HeartbeatRequest\x1a$.taskmesh.control.v1.ExecutorSession\x12Z\n" +
@@ -1519,7 +1676,8 @@ const file_taskmesh_control_v1_executor_proto_rawDesc = "" +
 	"\x0eAuthorizeStart\x12*.taskmesh.control.v1.AuthorizeStartRequest\x1a\x1f.taskmesh.control.v1.StartGrant\x12k\n" +
 	"\x0fReportExecution\x12+.taskmesh.control.v1.ReportExecutionRequest\x1a+.taskmesh.control.v1.ReportExecutionReceipt\x12o\n" +
 	"\x13GetExecutionControl\x12,.taskmesh.control.v1.ExecutionControlRequest\x1a*.taskmesh.control.v1.ExecutionControlReply\x12h\n" +
-	"\x12ReportStopEvidence\x12(.taskmesh.control.v1.StopEvidenceRequest\x1a(.taskmesh.control.v1.StopEvidenceReceiptB3Z1github.com/gemhr/TaskMesh/gen/taskmesh/control/v1b\x06proto3"
+	"\x12ReportStopEvidence\x12(.taskmesh.control.v1.StopEvidenceRequest\x1a(.taskmesh.control.v1.StopEvidenceReceipt\x12h\n" +
+	"\x0eAccessResource\x12*.taskmesh.control.v1.ResourceAccessRequest\x1a*.taskmesh.control.v1.ResourceAccessReceiptB3Z1github.com/gemhr/TaskMesh/gen/taskmesh/control/v1b\x06proto3"
 
 var (
 	file_taskmesh_control_v1_executor_proto_rawDescOnce sync.Once
@@ -1534,7 +1692,7 @@ func file_taskmesh_control_v1_executor_proto_rawDescGZIP() []byte {
 }
 
 var file_taskmesh_control_v1_executor_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_taskmesh_control_v1_executor_proto_msgTypes = make([]protoimpl.MessageInfo, 16)
+var file_taskmesh_control_v1_executor_proto_msgTypes = make([]protoimpl.MessageInfo, 18)
 var file_taskmesh_control_v1_executor_proto_goTypes = []any{
 	(ReceiptDecision_Kind)(0),       // 0: taskmesh.control.v1.ReceiptDecision.Kind
 	(*RegisterExecutorRequest)(nil), // 1: taskmesh.control.v1.RegisterExecutorRequest
@@ -1553,6 +1711,8 @@ var file_taskmesh_control_v1_executor_proto_goTypes = []any{
 	(*ExecutionControlReply)(nil),   // 14: taskmesh.control.v1.ExecutionControlReply
 	(*StopEvidenceRequest)(nil),     // 15: taskmesh.control.v1.StopEvidenceRequest
 	(*StopEvidenceReceipt)(nil),     // 16: taskmesh.control.v1.StopEvidenceReceipt
+	(*ResourceAccessRequest)(nil),   // 17: taskmesh.control.v1.ResourceAccessRequest
+	(*ResourceAccessReceipt)(nil),   // 18: taskmesh.control.v1.ResourceAccessReceipt
 }
 var file_taskmesh_control_v1_executor_proto_depIdxs = []int32{
 	4,  // 0: taskmesh.control.v1.CommandReceipt.session:type_name -> taskmesh.control.v1.SessionIdentity
@@ -1564,27 +1724,30 @@ var file_taskmesh_control_v1_executor_proto_depIdxs = []int32{
 	13, // 6: taskmesh.control.v1.ExecutionControlReply.intents:type_name -> taskmesh.control.v1.ExecutionStopIntent
 	13, // 7: taskmesh.control.v1.ExecutionControlReply.priority_intents:type_name -> taskmesh.control.v1.ExecutionStopIntent
 	4,  // 8: taskmesh.control.v1.StopEvidenceRequest.session:type_name -> taskmesh.control.v1.SessionIdentity
-	1,  // 9: taskmesh.control.v1.ExecutorControl.RegisterExecutor:input_type -> taskmesh.control.v1.RegisterExecutorRequest
-	2,  // 10: taskmesh.control.v1.ExecutorControl.Heartbeat:input_type -> taskmesh.control.v1.HeartbeatRequest
-	5,  // 11: taskmesh.control.v1.ExecutorControl.RecordReceipt:input_type -> taskmesh.control.v1.CommandReceipt
-	5,  // 12: taskmesh.control.v1.ExecutorControl.ReconcileExecution:input_type -> taskmesh.control.v1.CommandReceipt
-	7,  // 13: taskmesh.control.v1.ExecutorControl.AuthorizeStart:input_type -> taskmesh.control.v1.AuthorizeStartRequest
-	10, // 14: taskmesh.control.v1.ExecutorControl.ReportExecution:input_type -> taskmesh.control.v1.ReportExecutionRequest
-	12, // 15: taskmesh.control.v1.ExecutorControl.GetExecutionControl:input_type -> taskmesh.control.v1.ExecutionControlRequest
-	15, // 16: taskmesh.control.v1.ExecutorControl.ReportStopEvidence:input_type -> taskmesh.control.v1.StopEvidenceRequest
-	3,  // 17: taskmesh.control.v1.ExecutorControl.RegisterExecutor:output_type -> taskmesh.control.v1.ExecutorSession
-	3,  // 18: taskmesh.control.v1.ExecutorControl.Heartbeat:output_type -> taskmesh.control.v1.ExecutorSession
-	6,  // 19: taskmesh.control.v1.ExecutorControl.RecordReceipt:output_type -> taskmesh.control.v1.ReceiptDecision
-	6,  // 20: taskmesh.control.v1.ExecutorControl.ReconcileExecution:output_type -> taskmesh.control.v1.ReceiptDecision
-	8,  // 21: taskmesh.control.v1.ExecutorControl.AuthorizeStart:output_type -> taskmesh.control.v1.StartGrant
-	11, // 22: taskmesh.control.v1.ExecutorControl.ReportExecution:output_type -> taskmesh.control.v1.ReportExecutionReceipt
-	14, // 23: taskmesh.control.v1.ExecutorControl.GetExecutionControl:output_type -> taskmesh.control.v1.ExecutionControlReply
-	16, // 24: taskmesh.control.v1.ExecutorControl.ReportStopEvidence:output_type -> taskmesh.control.v1.StopEvidenceReceipt
-	17, // [17:25] is the sub-list for method output_type
-	9,  // [9:17] is the sub-list for method input_type
-	9,  // [9:9] is the sub-list for extension type_name
-	9,  // [9:9] is the sub-list for extension extendee
-	0,  // [0:9] is the sub-list for field type_name
+	4,  // 9: taskmesh.control.v1.ResourceAccessRequest.session:type_name -> taskmesh.control.v1.SessionIdentity
+	1,  // 10: taskmesh.control.v1.ExecutorControl.RegisterExecutor:input_type -> taskmesh.control.v1.RegisterExecutorRequest
+	2,  // 11: taskmesh.control.v1.ExecutorControl.Heartbeat:input_type -> taskmesh.control.v1.HeartbeatRequest
+	5,  // 12: taskmesh.control.v1.ExecutorControl.RecordReceipt:input_type -> taskmesh.control.v1.CommandReceipt
+	5,  // 13: taskmesh.control.v1.ExecutorControl.ReconcileExecution:input_type -> taskmesh.control.v1.CommandReceipt
+	7,  // 14: taskmesh.control.v1.ExecutorControl.AuthorizeStart:input_type -> taskmesh.control.v1.AuthorizeStartRequest
+	10, // 15: taskmesh.control.v1.ExecutorControl.ReportExecution:input_type -> taskmesh.control.v1.ReportExecutionRequest
+	12, // 16: taskmesh.control.v1.ExecutorControl.GetExecutionControl:input_type -> taskmesh.control.v1.ExecutionControlRequest
+	15, // 17: taskmesh.control.v1.ExecutorControl.ReportStopEvidence:input_type -> taskmesh.control.v1.StopEvidenceRequest
+	17, // 18: taskmesh.control.v1.ExecutorControl.AccessResource:input_type -> taskmesh.control.v1.ResourceAccessRequest
+	3,  // 19: taskmesh.control.v1.ExecutorControl.RegisterExecutor:output_type -> taskmesh.control.v1.ExecutorSession
+	3,  // 20: taskmesh.control.v1.ExecutorControl.Heartbeat:output_type -> taskmesh.control.v1.ExecutorSession
+	6,  // 21: taskmesh.control.v1.ExecutorControl.RecordReceipt:output_type -> taskmesh.control.v1.ReceiptDecision
+	6,  // 22: taskmesh.control.v1.ExecutorControl.ReconcileExecution:output_type -> taskmesh.control.v1.ReceiptDecision
+	8,  // 23: taskmesh.control.v1.ExecutorControl.AuthorizeStart:output_type -> taskmesh.control.v1.StartGrant
+	11, // 24: taskmesh.control.v1.ExecutorControl.ReportExecution:output_type -> taskmesh.control.v1.ReportExecutionReceipt
+	14, // 25: taskmesh.control.v1.ExecutorControl.GetExecutionControl:output_type -> taskmesh.control.v1.ExecutionControlReply
+	16, // 26: taskmesh.control.v1.ExecutorControl.ReportStopEvidence:output_type -> taskmesh.control.v1.StopEvidenceReceipt
+	18, // 27: taskmesh.control.v1.ExecutorControl.AccessResource:output_type -> taskmesh.control.v1.ResourceAccessReceipt
+	19, // [19:28] is the sub-list for method output_type
+	10, // [10:19] is the sub-list for method input_type
+	10, // [10:10] is the sub-list for extension type_name
+	10, // [10:10] is the sub-list for extension extendee
+	0,  // [0:10] is the sub-list for field type_name
 }
 
 func init() { file_taskmesh_control_v1_executor_proto_init() }
@@ -1598,7 +1761,7 @@ func file_taskmesh_control_v1_executor_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_taskmesh_control_v1_executor_proto_rawDesc), len(file_taskmesh_control_v1_executor_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   16,
+			NumMessages:   18,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

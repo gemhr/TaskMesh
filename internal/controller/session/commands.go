@@ -29,16 +29,19 @@ func validateReceipt(r *pb.CommandReceipt) error {
 }
 
 type commandFacts struct {
-	active       bool
-	stopped      bool
-	attemptState string
-	launch       string
+	active         bool
+	stopped        bool
+	attemptState   string
+	resourceBacked bool
+	resourceReady  bool
+	launch         string
 }
 
 func commandFactsLocked(ctx context.Context, tx *sql.Tx, r *pb.CommandReceipt) (commandFacts, error) {
 	var f commandFacts
 	var job int64
-	err := tx.QueryRowContext(ctx, "SELECT job_id FROM execution_units WHERE id=?", r.ExecutionUnitId).Scan(&job)
+	var environment sql.NullInt64
+	err := tx.QueryRowContext(ctx, "SELECT job_id,environment_run_id FROM execution_units WHERE id=?", r.ExecutionUnitId).Scan(&job, &environment)
 	if err != nil {
 		return f, commandMissing(err)
 	}
@@ -48,6 +51,12 @@ func commandFactsLocked(ctx context.Context, tx *sql.Tx, r *pb.CommandReceipt) (
 	if err != nil {
 		return f, commandMissing(err)
 	}
+	if environment.Valid {
+		var id int64
+		if err = tx.QueryRowContext(ctx, "SELECT id FROM environment_runs WHERE id=? AND job_id=? FOR SHARE", environment.Int64, job).Scan(&id); err != nil {
+			return f, commandMissing(err)
+		}
+	}
 	var current sql.NullInt64
 	var kind, unitState string
 	var plan int
@@ -56,18 +65,38 @@ func commandFactsLocked(ctx context.Context, tx *sql.Tx, r *pb.CommandReceipt) (
 	if err != nil {
 		return f, commandMissing(err)
 	}
-	// 现有 T4 仅派发无物理资源的独立单元。资源型单元须由其正式占用路径提供校验。
-	if kind != "INDEPENDENT" {
-		return f, status.Error(codes.FailedPrecondition, "resource-backed start is unavailable")
+	f.resourceBacked = kind == "VERSION"
+	if kind != "INDEPENDENT" && (!f.resourceBacked || !environment.Valid) {
+		return f, status.Error(codes.FailedPrecondition, "invalid resource unit")
 	}
 	if err = lockCommandSession(ctx, tx, r.Session); err != nil {
 		return f, err
 	}
 
+	if f.resourceBacked && !f.stopped && !stopped && current.Valid && current.Int64 == r.AttemptId && r.OriginalEpoch == r.Session.SessionEpoch {
+		var rid, token int64
+		if err = tx.QueryRowContext(ctx, "SELECT resource_id,resource_fencing_token FROM execution_attempts WHERE id=? AND execution_unit_id=?", r.AttemptId, r.ExecutionUnitId).Scan(&rid, &token); err != nil {
+			return f, commandMissing(err)
+		}
+		f.resourceReady, err = lockControlledResource(ctx, tx, rid, environment.Int64, token, r.Session.ExecutorId)
+		if err != nil {
+			return f, err
+		}
+		if f.resourceReady {
+			var risk bool
+			if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM execution_units u JOIN execution_attempts a ON a.execution_unit_id=u.id
+ JOIN execution_start_grants g ON g.attempt_id=a.id LEFT JOIN resource_safety_settlements p ON p.attempt_id=a.id
+ WHERE u.environment_run_id=? AND a.id<>? AND p.attempt_id IS NULL)`, environment.Int64, r.AttemptId).Scan(&risk); err != nil {
+				return f, err
+			}
+			f.resourceReady = !risk
+		}
+	}
 	var target string
 	var original int64
-	err = tx.QueryRowContext(ctx, `SELECT executor_id,executor_session_epoch,status FROM execution_attempts
-  WHERE id=? AND execution_unit_id=? FOR UPDATE`, r.AttemptId, r.ExecutionUnitId).Scan(&target, &original, &f.attemptState)
+	var resource, token sql.NullInt64
+	err = tx.QueryRowContext(ctx, `SELECT executor_id,executor_session_epoch,status,resource_id,resource_fencing_token FROM execution_attempts
+  WHERE id=? AND execution_unit_id=? FOR UPDATE`, r.AttemptId, r.ExecutionUnitId).Scan(&target, &original, &f.attemptState, &resource, &token)
 	if err != nil {
 		return f, commandMissing(err)
 	}
@@ -97,16 +126,31 @@ func commandFactsLocked(ctx context.Context, tx *sql.Tx, r *pb.CommandReceipt) (
 		return f, commandMissing(err)
 	}
 	digest := sha256.Sum256(body)
+	var cases int
+	if f.resourceBacked {
+		if err = tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM case_executions WHERE execution_unit_id=?", r.ExecutionUnitId).Scan(&cases); err != nil {
+			return f, err
+		}
+	}
 	var envelope generation.Envelope
 	if !bytes.Equal(r.BodySha256, digest[:]) || json.Unmarshal(body, &envelope) != nil ||
 		envelope != (generation.Envelope{Version: 1, Kind: "EXECUTE", MessageID: r.MessageId, UnitID: r.ExecutionUnitId, AttemptID: r.AttemptId,
-			ExecutorID: target, Epoch: original, ManifestID: job, Digest: manifestDigest, PlanKey: plan}) {
+			ExecutorID: target, Epoch: original, ManifestID: job, Digest: manifestDigest, PlanKey: plan, ResourceID: resource.Int64, ResourceToken: token.Int64, CaseCount: cases}) {
 		return f, status.Error(codes.DataLoss, "command envelope differs from center")
 	}
 	if generationNo == 0 && outbox != "VOID" {
 		return f, status.Error(codes.Unavailable, "command not yet claimed for publication")
 	}
 	f.active = !f.stopped && !stopped && current.Valid && current.Int64 == r.AttemptId && unitState == "DISPATCHED" && outbox != "VOID"
+	if f.resourceBacked && f.active && original == r.Session.SessionEpoch {
+		var bound bool
+		if err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM dispatchable_resource_attempts WHERE attempt_id=?)", r.AttemptId).Scan(&bound); err != nil {
+			return f, err
+		}
+		if !bound {
+			return f, status.Error(codes.FailedPrecondition, "resource binding unavailable")
+		}
+	}
 	var closed bool
 	err = tx.QueryRowContext(ctx, `SELECT g.launch_id,EXISTS(SELECT 1 FROM execution_safety_evidence e WHERE e.attempt_id=g.attempt_id)
  FROM execution_start_grants g WHERE g.attempt_id=?`, r.AttemptId).Scan(&f.launch, &closed)
@@ -280,6 +324,9 @@ func (s *Service) AuthorizeStart(ctx context.Context, r *pb.AuthorizeStartReques
 				return nil, status.Error(codes.FailedPrecondition, "job stopped")
 			}
 		}
+		if f.resourceBacked && !f.resourceReady {
+			return nil, status.Error(codes.FailedPrecondition, "resource-backed start is unavailable")
+		}
 		if !f.active || (f.attemptState != "RECEIVED" && f.attemptState != "AUTHORIZED") {
 			return nil, status.Error(codes.FailedPrecondition, "attempt is not eligible to start")
 		}
@@ -320,6 +367,17 @@ func (s *Service) AuthorizeStart(ctx context.Context, r *pb.AuthorizeStartReques
 		}
 		if remaining < 1000 {
 			return nil, status.Error(codes.FailedPrecondition, "start grant expired; recovery required")
+		}
+		if f.resourceBacked {
+			var resourceRemaining int64
+			if err = tx.QueryRowContext(ctx, `SELECT TIMESTAMPDIFF(MICROSECOND,UTC_TIMESTAMP(6),r.lease_until)
+ FROM execution_attempts a JOIN environment_resources r ON r.id=a.resource_id WHERE a.id=?`, receipt.AttemptId).Scan(&resourceRemaining); err != nil {
+				return nil, err
+			}
+			remaining = min(remaining, resourceRemaining)
+			if remaining < 1000 {
+				return nil, status.Error(codes.FailedPrecondition, "resource lease expired")
+			}
 		}
 		grant.RemainingMs = remaining / 1000
 		return &grant, nil

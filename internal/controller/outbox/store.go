@@ -18,9 +18,15 @@ const (
 	MaxLease = 30 * time.Minute
 )
 
-type Store struct{ db *sql.DB }
+type Store struct {
+	db           *sql.DB
+	resourceOnly bool
+}
 
 func New(db *sql.DB) *Store { return &Store{db: db} }
+
+// NewResourceStore 为 Controller 的模型 B Worker 保留独立任务现有派发入口。
+func NewResourceStore(db *sql.DB) *Store { return &Store{db: db, resourceOnly: true} }
 
 type Ownership struct {
 	MessageID  string
@@ -63,7 +69,18 @@ func (s *Store) ClaimBatch(ctx context.Context, owner string, limit int, lease t
 func (s *Store) claim(ctx context.Context, owner string, limit int, lease time.Duration, stats *ClaimStats) ([]Claim, error) {
 	stats.SQL++
 	scanStart := time.Now()
-	candidates, err := mysqlquery.New(s.db).ScanDueOutbox(ctx, int32(limit))
+	scan := mysqlquery.New(s.db)
+	var candidates []mysqlquery.ScanDueOutboxRow
+	var err error
+	if s.resourceOnly {
+		var rows []mysqlquery.ScanDueResourceOutboxRow
+		rows, err = scan.ScanDueResourceOutbox(ctx, int32(limit))
+		for _, row := range rows {
+			candidates = append(candidates, mysqlquery.ScanDueOutboxRow(row))
+		}
+	} else {
+		candidates, err = scan.ScanDueOutbox(ctx, int32(limit))
+	}
 	stats.ScanTime += time.Since(scanStart)
 	if err != nil || len(candidates) == 0 {
 		return nil, err

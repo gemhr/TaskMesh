@@ -11,6 +11,7 @@ service ExecutorControl {
   rpc ReportExecution(ReportExecutionRequest) returns (ReportExecutionReceipt);
   rpc GetExecutionControl(ExecutionControlRequest) returns (ExecutionControlReply);
   rpc ReportStopEvidence(StopEvidenceRequest) returns (StopEvidenceReceipt);
+  rpc AccessResource(ResourceAccessRequest) returns (ResourceAccessReceipt);
 }
 
 message RegisterExecutorRequest {
@@ -158,4 +159,19 @@ message StopEvidenceReceipt {
   bytes sha256 = 3;
   string decision = 4;
   bool replayed = 5;
+}
+
+message ResourceAccessRequest {
+  SessionIdentity session = 1;
+  int64 job_id = 2;
+  int64 execution_unit_id = 3;
+  int64 attempt_id = 4;
+  int64 resource_id = 5;
+  int64 resource_fencing_token = 6;
+  string launch_id = 7;
+  bool renew = 8;
+}
+
+message ResourceAccessReceipt {
+  int64 lease_remaining_ms = 1;
 }

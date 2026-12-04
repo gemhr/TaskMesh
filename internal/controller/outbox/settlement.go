@@ -80,11 +80,11 @@ const readBatchState = `
 SELECT o.message_id IS NOT NULL, COALESCE(o.status,''), COALESCE(o.owner,''),
  COALESCE(o.claim_generation,0), COALESCE(TIMESTAMPDIFF(MICROSECOND,UTC_TIMESTAMP(6),o.lease_until),0),
  COALESCE(o.command_kind='EXECUTE' AND a.status='ASSIGNED'
- AND u.current_attempt_id=a.id AND u.status='DISPATCHED' AND u.kind='INDEPENDENT'
+ AND u.current_attempt_id=a.id AND u.status='DISPATCHED' AND (u.kind='INDEPENDENT' OR EXISTS(SELECT 1 FROM dispatchable_resource_attempts ra WHERE ra.attempt_id=a.id))
  AND j.stop_reason IS NULL AND j.status IN ('GENERATING','ACTIVE')
  AND n.session_epoch=a.executor_session_epoch AND n.lease_until>UTC_TIMESTAMP(6),0),
  COALESCE(o.command_kind='EXECUTE' AND (a.status IN ('RECEIVED','AUTHORIZED') OR EXISTS(SELECT 1 FROM execution_reports t WHERE t.attempt_id=a.id))
- AND u.current_attempt_id=a.id AND u.status IN ('DISPATCHED','RUNNING','COMPLETED','FAILED','CANCELLED') AND u.kind='INDEPENDENT'
+ AND u.current_attempt_id=a.id AND u.status IN ('DISPATCHED','RUNNING','COMPLETED','FAILED','CANCELLED') AND (u.kind='INDEPENDENT' OR EXISTS(SELECT 1 FROM dispatchable_resource_attempts ra WHERE ra.attempt_id=a.id))
  AND j.stop_reason IS NULL AND j.status IN ('GENERATING','ACTIVE')
  AND n.session_epoch=a.executor_session_epoch AND n.lease_until>UTC_TIMESTAMP(6)
  AND EXISTS(SELECT 1 FROM execution_receipts r WHERE r.message_id=o.message_id AND r.attempt_id=a.id),0),

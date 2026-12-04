@@ -8,4 +8,5 @@ type ExecutionResult struct {
 	Stdout, Stderr string
 	Truncated      bool
 	GroupStopped   bool
+	CaseOutcomes   []string `json:"CaseOutcomes,omitempty"`
 }

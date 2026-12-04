@@ -28,7 +28,7 @@ func (s *Service) ReportExecution(ctx context.Context, r *pb.ReportExecutionRequ
 		return nil, status.Error(codes.PermissionDenied, "invalid result submitter")
 	}
 	if x.GetProtocolVersion() != result.Version || x.GetReportSeq() != 1 || x.GetFinalSeq() != 1 {
-		return nil, status.Error(codes.FailedPrecondition, "v1 independent execution requires a single final report")
+		return nil, status.Error(codes.FailedPrecondition, "v1 execution requires a single final report")
 	}
 	digest, err := result.Digest(x)
 	if err != nil || !bytes.Equal(digest[:], r.ReportSha256) {
@@ -54,7 +54,7 @@ func settleReport(ctx context.Context, tx *sql.Tx, i *pb.SessionIdentity, x *pb.
  WHERE id=? AND job_id=? FOR UPDATE`, x.ExecutionUnitId, job).Scan(&kind, &unitState, &current); err != nil {
 		return nil, commandMissing(err)
 	}
-	if kind != "INDEPENDENT" {
+	if kind != "INDEPENDENT" && kind != "VERSION" {
 		return nil, status.Error(codes.FailedPrecondition, "resource-backed result is unavailable")
 	}
 	if err := lockCommandSession(ctx, tx, i); err != nil {
@@ -121,6 +121,9 @@ func settleReport(ctx context.Context, tx *sql.Tx, i *pb.SessionIdentity, x *pb.
 	}
 	if attemptState != "AUTHORIZED" && attemptState != "RUNNING" && attemptState != "RECONCILING" {
 		return nil, status.Error(codes.FailedPrecondition, "attempt is closed for new results")
+	}
+	if err = recordCaseResults(ctx, tx, kind, x, conclusion, current.Valid && current.Int64 == x.AttemptId); err != nil {
+		return nil, err
 	}
 	if err = changed(tx.ExecContext(ctx, `INSERT INTO execution_reports
  (attempt_id,report_seq,protocol_version,launch_id,digest,result_digest,result_body,started_us,stop_reason,accepted_epoch,original_epoch,conclusion)

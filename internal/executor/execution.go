@@ -100,7 +100,13 @@ type executionRunner func(context.Context, runSpec, string, string, func(func() 
 
 func (c *CommandControl) executeWithRunner(ctx context.Context, root string, x journal.Receipt, spec runSpec, runner executionRunner) error {
 	ctx, cancelExecution := context.WithCancelCause(ctx)
-	defer cancelExecution(nil)
+	var renewalDone chan struct{}
+	defer func() {
+		cancelExecution(nil)
+		if renewalDone != nil {
+			<-renewalDone
+		}
+	}()
 	if _, loaded := c.activeExecution.LoadOrStore(x.Envelope.AttemptID, activeExecution{job: x.Envelope.ManifestID, cancel: cancelExecution}); loaded {
 		return errors.New("Attempt 已由本地执行槽持有")
 	}
@@ -152,11 +158,25 @@ func (c *CommandControl) executeWithRunner(ctx context.Context, root string, x j
 			stopBeforeStart = errors.Is(err, journal.ErrJobStopped) || (status.Code(err) == codes.FailedPrecondition && status.Convert(err).Message() == "job stopped")
 			return err
 		}
-		gate.Lock()
-		defer gate.Unlock()
 		if repeated.LaunchId != launch {
 			return errors.New("中心启动身份发生变化")
 		}
+		if x.Envelope.ResourceID != 0 {
+			access := c.resourceRequest(x, launch)
+			first, accessErr := controlCall(ctx, func(call context.Context) (*pb.ResourceAccessReceipt, error) {
+				return c.client.AccessResource(call, access)
+			})
+			if accessErr != nil {
+				return accessErr
+			}
+			renewalDone = make(chan struct{})
+			go func() {
+				defer close(renewalDone)
+				c.renewResource(ctx, cancelExecution, access, first.LeaseRemainingMs)
+			}()
+		}
+		gate.Lock()
+		defer gate.Unlock()
 		open, err := c.journal.ExecutionOpen(ctx, x.Seq, launch)
 		if err != nil {
 			return err
@@ -189,6 +209,12 @@ func (c *CommandControl) executeWithRunner(ctx context.Context, root string, x j
 			return errors.Join(errHoldExecution, err)
 		}
 		return nil
+	}
+	if x.Envelope.CaseCount > 0 && result.GroupStopped {
+		result.CaseOutcomes = readCaseOutcomes(dir, x.Envelope.CaseCount)
+		if (result.Outcome == "SUCCESS" || result.Outcome == "EXIT_FAILED") && !completeCaseOutcomes(result.CaseOutcomes, x.Envelope.CaseCount) {
+			result.Outcome = "OUTPUT_FAILED"
+		}
 	}
 	result.EndedUS = time.Now().UnixMicro()
 	if err = persist(func(local context.Context) error {

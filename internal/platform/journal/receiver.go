@@ -341,12 +341,26 @@ func decode(in Input) (generation.Envelope, error) {
 		return e, errors.New("trailing_json")
 	}
 	for _, key := range []string{"protocol_version", "command_kind", "message_id", "execution_unit_id", "attempt_id", "executor_id", "executor_session_epoch", "manifest_id", "manifest_digest", "plan_key"} {
-		if !seen[key] || len(seen) != 10 {
+		if !seen[key] {
 			return e, errors.New("required_fields")
 		}
 	}
+	resourceFields := seen["resource_id"] && seen["resource_fencing_token"]
+	expected := 10
+	if resourceFields {
+		expected += 2
+	}
+	if resourceFields && seen["case_count"] {
+		expected++
+	}
+	if len(seen) != expected {
+		return e, errors.New("required_fields")
+	}
 	if err = json.Unmarshal(in.Body, &e); err != nil {
 		return e, errors.New("field_type")
+	}
+	if resourceFields && (e.ResourceID <= 0 || e.ResourceToken <= 0 || (seen["case_count"] && (e.CaseCount < 1 || e.CaseCount > 100))) {
+		return e, errors.New("invalid_resource_binding")
 	}
 	if e.Version != 1 || e.Kind != "EXECUTE" {
 		return e, errors.New("protocol_or_kind")

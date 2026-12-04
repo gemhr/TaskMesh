@@ -10,6 +10,22 @@ WHERE o.available_at <= TIMESTAMPADD(MICROSECOND, MICROSECOND(CURRENT_TIMESTAMP(
  AND u.current_attempt_id=a.id AND u.status='DISPATCHED' AND u.kind='INDEPENDENT'
  AND j.stop_reason IS NULL AND j.status IN ('GENERATING','ACTIVE')
  AND n.session_epoch=a.executor_session_epoch AND n.lease_until>TIMESTAMPADD(MICROSECOND, MICROSECOND(CURRENT_TIMESTAMP(6)), UTC_TIMESTAMP())
+
+ORDER BY o.available_at, o.message_id LIMIT ?;
+
+-- name: ScanDueResourceOutbox :many
+SELECT o.message_id, j.id AS job_id, u.id AS unit_id, n.id AS node_id, a.id AS attempt_id
+FROM outbox_events o FORCE INDEX (outbox_resource_due)
+STRAIGHT_JOIN execution_attempts a ON a.id=o.attempt_id
+STRAIGHT_JOIN execution_units u ON u.id=a.execution_unit_id
+STRAIGHT_JOIN jobs j ON j.id=u.job_id
+STRAIGHT_JOIN executor_nodes n ON n.id=a.executor_id
+WHERE o.resource_dispatch=1 AND o.available_at <= TIMESTAMPADD(MICROSECOND, MICROSECOND(CURRENT_TIMESTAMP(6)), UTC_TIMESTAMP())
+ AND o.command_kind='EXECUTE' AND a.status='ASSIGNED'
+ AND u.current_attempt_id=a.id AND u.status='DISPATCHED' AND (u.kind='VERSION' AND EXISTS(SELECT 1 FROM dispatchable_resource_attempts ra WHERE ra.attempt_id=a.id))
+ AND j.stop_reason IS NULL AND j.status IN ('GENERATING','ACTIVE')
+ AND n.session_epoch=a.executor_session_epoch AND n.lease_until>TIMESTAMPADD(MICROSECOND, MICROSECOND(CURRENT_TIMESTAMP(6)), UTC_TIMESTAMP())
+
 ORDER BY o.available_at, o.message_id LIMIT ?;
 
 -- name: ReadOutboxParents :one
@@ -42,7 +58,7 @@ JOIN jobs j ON j.id=u.job_id JOIN manifests m ON m.job_id=u.job_id
 JOIN executor_nodes n ON n.id=a.executor_id
 WHERE o.message_id IN (sqlc.slice('ids')) AND o.available_at <= TIMESTAMPADD(MICROSECOND, MICROSECOND(CURRENT_TIMESTAMP(6)), UTC_TIMESTAMP())
  AND o.command_kind='EXECUTE' AND a.status='ASSIGNED'
- AND u.current_attempt_id=a.id AND u.status='DISPATCHED' AND u.kind='INDEPENDENT'
+ AND u.current_attempt_id=a.id AND u.status='DISPATCHED' AND (u.kind='INDEPENDENT' OR EXISTS(SELECT 1 FROM dispatchable_resource_attempts ra WHERE ra.attempt_id=a.id))
  AND j.stop_reason IS NULL AND j.status IN ('GENERATING','ACTIVE')
  AND n.session_epoch=a.executor_session_epoch AND n.lease_until>TIMESTAMPADD(MICROSECOND, MICROSECOND(CURRENT_TIMESTAMP(6)), UTC_TIMESTAMP())
 ORDER BY o.message_id FOR UPDATE OF o SKIP LOCKED;
@@ -70,7 +86,7 @@ WHERE o.message_id=sqlc.arg(message_id) AND o.status='CLAIMED'
  AND o.owner=sqlc.arg(expected_owner) AND o.claim_generation=sqlc.arg(expected_generation)
  AND o.lease_until>TIMESTAMPADD(MICROSECOND, MICROSECOND(CURRENT_TIMESTAMP(6)), UTC_TIMESTAMP())
  AND o.command_kind='EXECUTE' AND ((a.status='ASSIGNED'
- AND u.current_attempt_id=a.id AND u.status='DISPATCHED' AND u.kind='INDEPENDENT'
+ AND u.current_attempt_id=a.id AND u.status='DISPATCHED' AND (u.kind='INDEPENDENT' OR EXISTS(SELECT 1 FROM dispatchable_resource_attempts ra WHERE ra.attempt_id=a.id))
  AND j.stop_reason IS NULL AND j.status IN ('GENERATING','ACTIVE')
  AND n.session_epoch=a.executor_session_epoch AND n.lease_until>TIMESTAMPADD(MICROSECOND, MICROSECOND(CURRENT_TIMESTAMP(6)), UTC_TIMESTAMP()))
  OR (sqlc.arg(new_status)='PUBLISHED' AND EXISTS (SELECT 1 FROM job_stops s WHERE s.job_id=j.id)));

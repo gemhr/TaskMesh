@@ -164,7 +164,15 @@ func FinalizeJob(ctx context.Context, db *sql.DB, id int64) error {
 	}
 	var unfinished bool
 	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM execution_units WHERE job_id=?
- AND (kind<>'INDEPENDENT' OR status NOT IN `+terminalUnits+`))`, id).Scan(&unfinished); err != nil || unfinished {
+ AND status NOT IN `+terminalUnits+`)`, id).Scan(&unfinished); err != nil || unfinished {
+		return err
+	}
+	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM environment_runs e LEFT JOIN environment_resources r ON r.environment_run_id=e.id
+ WHERE e.job_id=? AND (e.status NOT IN ('COMPLETED','FAILED','CANCELLED','SKIPPED') OR r.id IS NOT NULL))`, id).Scan(&unfinished); err != nil || unfinished {
+		return err
+	}
+	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM execution_units u JOIN case_executions c ON c.execution_unit_id=u.id
+ WHERE u.job_id=? AND c.state='PLANNED')`, id).Scan(&unfinished); err != nil || unfinished {
 		return err
 	}
 	var units, failed, planned, batchSize int64
@@ -200,7 +208,8 @@ func FinalizeJob(ctx context.Context, db *sql.DB, id int64) error {
 	var risk bool
 	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM execution_units u JOIN execution_attempts a ON a.execution_unit_id=u.id
  LEFT JOIN execution_start_grants g ON g.attempt_id=a.id LEFT JOIN execution_safety_evidence e ON e.attempt_id=a.id
- WHERE u.job_id=? AND ((g.attempt_id IS NOT NULL AND COALESCE(e.decision,'')<>'SAFE') OR (g.attempt_id IS NULL AND a.status<>'REVOKED')))`, id).Scan(&risk); err != nil || risk {
+ LEFT JOIN resource_safety_settlements p ON p.attempt_id=a.id
+ WHERE u.job_id=? AND ((g.attempt_id IS NOT NULL AND IF(u.kind='VERSION',p.attempt_id IS NULL,COALESCE(e.decision,'')<>'SAFE')) OR (g.attempt_id IS NULL AND a.status<>'REVOKED')))`, id).Scan(&risk); err != nil || risk {
 		return err
 	}
 	drained, err := closeTerminalOutbox(ctx, tx, id)

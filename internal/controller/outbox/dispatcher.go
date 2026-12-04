@@ -415,6 +415,7 @@ func publishRequest(c Claim) (broker.PublishRequest, error) {
 	if e.Version != 1 || e.Kind != "EXECUTE" || e.MessageID != c.MessageID || e.AttemptID != c.AttemptID ||
 		e.MessageID != fmt.Sprintf("execute-%d", e.AttemptID) || e.UnitID < 1 || e.UnitID != c.UnitID ||
 		e.Epoch < 1 || e.Epoch != c.ExecutorEpoch || e.ManifestID < 1 || e.ManifestID != c.ManifestID ||
+		(e.ResourceID == 0) != (e.ResourceToken == 0) || e.ResourceID < 0 || e.ResourceToken < 0 ||
 		e.Digest == "" || e.Digest != c.ManifestDigest || e.ExecutorID == "" || e.ExecutorID != c.ExecutorID ||
 		len(e.ExecutorID) > 63 || e.PlanKey < 0 || e.PlanKey != c.PlanKey {
 		return broker.PublishRequest{}, errors.New("Outbox 正式信封无效")

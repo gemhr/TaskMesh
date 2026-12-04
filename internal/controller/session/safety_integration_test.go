@@ -242,7 +242,11 @@ func TestExecutionT10RealMatrix(t *testing.T) {
 	bad.Kind, bad.Scope, bad.Observation, bad.Stop = result.NeverStarted, "LOCAL_LAUNCH_GATE", nil, &result.SafetyStop{RequestID: f.RequestID, Version: f.Version, Source: f.Source}
 	_, err = c.ReportStopEvidence(ctx, safetyRequest(t, identity, bad))
 	expectControl(t, err, codes.FailedPrecondition)
-	_, err = db.ExecContext(ctx, "UPDATE execution_units SET kind='VERSION' WHERE id=?", e4.UnitID)
+	fixture, err := db.ExecContext(ctx, "INSERT INTO environment_runs(job_id,batch_no,environment_plan_key,first_plan_key,version_count,resource_type,capability,source) SELECT job_id,batch_no,plan_key,plan_key,1,'test','test','CI' FROM execution_units WHERE id=?", e4.UnitID)
+	must(t, err)
+	environment, err := fixture.LastInsertId()
+	must(t, err)
+	_, err = db.ExecContext(ctx, "UPDATE execution_units SET kind='VERSION', environment_run_id=?, version_ordinal=0 WHERE id=?", environment, e4.UnitID)
 	must(t, err)
 	takeover := request(reg.ExecutorId, 2)
 	takeover.VolumeId = reg.VolumeId

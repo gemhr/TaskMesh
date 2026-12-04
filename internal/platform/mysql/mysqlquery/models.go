@@ -10,6 +10,60 @@ import (
 	"time"
 )
 
+type CaseExecution struct {
+	ExecutionUnitID int64
+	CaseOrdinal     int32
+	State           string
+	Outcome         sql.NullString
+	Reason          sql.NullString
+}
+
+type CaseResultHistory struct {
+	AttemptID       int64
+	ExecutionUnitID int64
+	CaseOrdinal     int32
+	Outcome         string
+}
+
+type ControlledResourceOperation struct {
+	AttemptID int64
+	LaunchID  string
+	StartedAt time.Time
+	CleanedAt sql.NullTime
+}
+
+type DispatchableResourceAttempt struct {
+	AttemptID int64
+}
+
+type EnvironmentResource struct {
+	ID               int64
+	ResourceKey      []byte
+	ResourceType     string
+	Capability       string
+	ExecutorID       string
+	Health           string
+	State            string
+	FencingToken     int64
+	EnvironmentRunID sql.NullInt64
+	LeaseUntil       sql.NullTime
+}
+
+type EnvironmentRun struct {
+	ID                 int64
+	JobID              int64
+	BatchNo            int32
+	EnvironmentPlanKey int32
+	FirstPlanKey       int32
+	VersionCount       int32
+	ResourceType       string
+	Capability         string
+	Source             string
+	Status             string
+	CurrentOrdinal     int32
+	NextScheduleAt     time.Time
+}
+
 type ExecutionAttempt struct {
 	ID                   int64
 	ExecutionUnitID      int64
@@ -17,6 +71,8 @@ type ExecutionAttempt struct {
 	ExecutorID           string
 	ExecutorSessionEpoch int64
 	Status               string
+	ResourceID           sql.NullInt64
+	ResourceFencingToken sql.NullInt64
 }
 
 type ExecutionReceipt struct {
@@ -76,6 +132,8 @@ type ExecutionUnit struct {
 	Kind             string
 	Status           string
 	CurrentAttemptID sql.NullInt64
+	EnvironmentRunID sql.NullInt64
+	VersionOrdinal   sql.NullInt32
 }
 
 type ExecutorBinding struct {
@@ -140,17 +198,18 @@ type Manifest struct {
 }
 
 type OutboxEvent struct {
-	MessageID       string
-	AttemptID       int64
-	CommandKind     string
-	Envelope        json.RawMessage
-	Status          string
-	Owner           sql.NullString
-	ClaimGeneration int64
-	LeaseUntil      sql.NullTime
-	NextAttemptAt   time.Time
-	AvailableAt     sql.NullTime
-	RetryCount      int32
+	MessageID        string
+	AttemptID        int64
+	CommandKind      string
+	Envelope         json.RawMessage
+	Status           string
+	Owner            sql.NullString
+	ClaimGeneration  int64
+	LeaseUntil       sql.NullTime
+	NextAttemptAt    time.Time
+	AvailableAt      sql.NullTime
+	RetryCount       int32
+	ResourceDispatch sql.NullBool
 }
 
 type OutboxPublishObservation struct {
@@ -162,6 +221,33 @@ type OutboxPublishObservation struct {
 	Reason          string
 	Decision        string
 	RecordedAt      time.Time
+}
+
+type ResourceLease struct {
+	ResourceID       int64
+	FencingToken     int64
+	EnvironmentRunID int64
+	ExecutorID       string
+	SessionEpoch     int64
+	AllocatedAt      time.Time
+}
+
+type ResourceSafetySettlement struct {
+	AttemptID    int64
+	ResourceID   int64
+	FencingToken int64
+	Body         []byte
+	Digest       []byte
+	SettledAt    time.Time
+}
+
+type VersionGateDecision struct {
+	EnvironmentRunID   int64
+	PredecessorOrdinal int32
+	AttemptID          int64
+	Decision           string
+	Reason             string
+	DecidedAt          time.Time
 }
 
 type Wp2SmokeRecord struct {

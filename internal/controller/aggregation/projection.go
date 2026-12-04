@@ -46,6 +46,11 @@ type Progress struct {
 	SafetyDecided      int64  `json:"safety_decided_attempts"`
 	HistoricalRisk     int64  `json:"historical_risk_attempts"`
 	ReconcilePending   int64  `json:"reconcile_pending_attempts"`
+	EnvironmentsOpen   int64  `json:"environments_open"`
+	CasesRecorded      int64  `json:"cases_recorded"`
+	CasesFailed        int64  `json:"cases_failed"`
+	CasesNotRun        int64  `json:"cases_not_run"`
+	CasesIncomplete    int64  `json:"cases_incomplete"`
 	ResourcePending    int64  `json:"resource_pending_attempts"`
 	TransportPending   int64  `json:"transport_pending"`
 	AwaitingResult     int64  `json:"awaiting_result_after_safety"`
@@ -62,10 +67,12 @@ const batchFacts = `
  COALESCE(SUM(status IN ('DONE','FAILED','ABORTED','CANCELLED')),0)
  FROM job_batches WHERE job_id=?`
 
-const unitSafety = `u.kind<>'INDEPENDENT' OR (u.current_attempt_id IS NULL AND u.status NOT IN ` + terminalUnits + `) OR EXISTS(
+const unitSafety = `(u.kind='VERSION' AND EXISTS(SELECT 1 FROM environment_runs env LEFT JOIN environment_resources rr ON rr.environment_run_id=env.id
+ WHERE env.id=u.environment_run_id AND (env.status NOT IN ('COMPLETED','FAILED','CANCELLED','SKIPPED') OR rr.id IS NOT NULL))) OR (u.current_attempt_id IS NULL AND u.status NOT IN ` + terminalUnits + `) OR EXISTS(
  SELECT 1 FROM execution_attempts prior LEFT JOIN execution_start_grants g ON g.attempt_id=prior.id
  LEFT JOIN execution_safety_evidence e ON e.attempt_id=prior.id
- WHERE prior.execution_unit_id=u.id AND ((g.attempt_id IS NOT NULL AND COALESCE(e.decision,'')<>'SAFE') OR
+ LEFT JOIN resource_safety_settlements p ON p.attempt_id=prior.id
+ WHERE prior.execution_unit_id=u.id AND ((g.attempt_id IS NOT NULL AND IF(u.kind='VERSION',p.attempt_id IS NULL,COALESCE(e.decision,'')<>'SAFE')) OR
  (g.attempt_id IS NULL AND prior.status<>'REVOKED')))`
 
 const unitFacts = `
@@ -79,9 +86,10 @@ const unitFacts = `
  COALESCE(SUM(r.attempt_id IS NOT NULL AND r.conclusion='CANCELLED'),0),
  COALESCE(SUM(u.status IN ('SKIPPED','CANCELLED') AND NOT EXISTS(
   SELECT 1 FROM execution_attempts prior LEFT JOIN execution_safety_evidence e ON e.attempt_id=prior.id
-  LEFT JOIN execution_start_grants g ON g.attempt_id=prior.id WHERE prior.execution_unit_id=u.id
+  LEFT JOIN execution_start_grants g ON g.attempt_id=prior.id
+ LEFT JOIN resource_safety_settlements p ON p.attempt_id=prior.id WHERE prior.execution_unit_id=u.id
   AND ((prior.status<>'REVOKED' OR g.attempt_id IS NOT NULL) AND
-  NOT (COALESCE(e.kind,'')='NEVER_STARTED' AND COALESCE(e.decision,'')='SAFE')))),0),
+  NOT (COALESCE(e.kind,'')='NEVER_STARTED' AND IF(u.kind='VERSION',p.attempt_id IS NOT NULL,COALESCE(e.decision,'')='SAFE'))))),0),
  COALESCE(SUM(` + unitSafety + `),0),COALESCE(SUM(u.status NOT IN ` + terminalUnits + `),0),
  COALESCE(SUM(r.attempt_id IS NULL AND current_e.kind='LINUX_GROUP_EXITED' AND current_e.decision='SAFE'),0)
  FROM execution_units u
@@ -127,7 +135,17 @@ func (q *Query) Progress(ctx context.Context, id int64) (Progress, error) {
 			return p, err
 		}
 	}
-	p.ExecutionSettled = p.SafetyPending == 0 && p.UnsettledUnits == 0 && p.TransportPending == 0
+	if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM environment_runs e LEFT JOIN environment_resources r ON r.environment_run_id=e.id
+ WHERE e.job_id=? AND (e.status NOT IN ('COMPLETED','FAILED','CANCELLED','SKIPPED') OR r.id IS NOT NULL)`, id).Scan(&p.EnvironmentsOpen); err != nil {
+		return p, err
+	}
+	if err = tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(c.state='RECORDED'),0),COALESCE(SUM(c.outcome='FAIL'),0),
+ COALESCE(SUM(c.state='NOT_RUN'),0),COALESCE(SUM(c.state='INCOMPLETE'),0)
+ FROM execution_units u JOIN case_executions c ON c.execution_unit_id=u.id WHERE u.job_id=?`, id).
+		Scan(&p.CasesRecorded, &p.CasesFailed, &p.CasesNotRun, &p.CasesIncomplete); err != nil {
+		return p, err
+	}
+	p.ExecutionSettled = p.EnvironmentsOpen == 0 && p.SafetyPending == 0 && p.UnsettledUnits == 0 && p.TransportPending == 0
 	return p, tx.Commit()
 }
 

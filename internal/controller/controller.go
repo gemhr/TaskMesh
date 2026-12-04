@@ -10,6 +10,7 @@ import (
 	"github.com/gemhr/TaskMesh/internal/config"
 	"github.com/gemhr/TaskMesh/internal/controller/aggregation"
 	"github.com/gemhr/TaskMesh/internal/controller/jobstop"
+	"github.com/gemhr/TaskMesh/internal/controller/scheduler"
 	"github.com/gemhr/TaskMesh/internal/controller/session"
 	"github.com/gemhr/TaskMesh/internal/platform/broker"
 	"github.com/gemhr/TaskMesh/internal/platform/control"
@@ -56,7 +57,20 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	}()
 	lifecycleDone := make(chan struct{})
 	go func() { defer close(lifecycleDone); aggregation.RunLifecycle(sweepCtx, db, log) }()
-	defer func() { stopSweep(); <-sweepDone; <-lifecycleDone }()
+	scheduleDone := make(chan struct{})
+	go func() { defer close(scheduleDone); scheduler.New(db).Run(sweepCtx, log) }()
+	resourceDone := make(chan struct{})
+	go func() { defer close(resourceDone); session.New(db).RunResourceSettlement(sweepCtx, log) }()
+	dispatchDone := make(chan struct{})
+	go func() { defer close(dispatchDone); runResourceDispatch(sweepCtx, mysqlCfg, log) }()
+	defer func() {
+		stopSweep()
+		<-sweepDone
+		<-lifecycleDone
+		<-scheduleDone
+		<-dispatchDone
+		<-resourceDone
+	}()
 	err = control.Serve(ctx, address, cfg.ShutdownTimeout, func(address string) {
 		log.Info("service_started", "grpc_address", address, "mysql", "connected", "rabbitmq", "connected")
 	}, func(server *grpc.Server) { pb.RegisterExecutorControlServer(server, session.New(db)) })

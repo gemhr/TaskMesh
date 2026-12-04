@@ -23,7 +23,7 @@ WHERE o.message_id=? AND o.status='CLAIMED'
  AND o.owner=? AND o.claim_generation=?
  AND o.lease_until>TIMESTAMPADD(MICROSECOND, MICROSECOND(CURRENT_TIMESTAMP(6)), UTC_TIMESTAMP())
  AND o.command_kind='EXECUTE' AND ((a.status='ASSIGNED'
- AND u.current_attempt_id=a.id AND u.status='DISPATCHED' AND u.kind='INDEPENDENT'
+ AND u.current_attempt_id=a.id AND u.status='DISPATCHED' AND (u.kind='INDEPENDENT' OR EXISTS(SELECT 1 FROM dispatchable_resource_attempts ra WHERE ra.attempt_id=a.id))
  AND j.stop_reason IS NULL AND j.status IN ('GENERATING','ACTIVE')
  AND n.session_epoch=a.executor_session_epoch AND n.lease_until>TIMESTAMPADD(MICROSECOND, MICROSECOND(CURRENT_TIMESTAMP(6)), UTC_TIMESTAMP()))
  OR (?='PUBLISHED' AND EXISTS (SELECT 1 FROM job_stops s WHERE s.job_id=j.id)))
@@ -63,7 +63,7 @@ JOIN jobs j ON j.id=u.job_id JOIN manifests m ON m.job_id=u.job_id
 JOIN executor_nodes n ON n.id=a.executor_id
 WHERE o.message_id IN (/*SLICE:ids*/?) AND o.available_at <= TIMESTAMPADD(MICROSECOND, MICROSECOND(CURRENT_TIMESTAMP(6)), UTC_TIMESTAMP())
  AND o.command_kind='EXECUTE' AND a.status='ASSIGNED'
- AND u.current_attempt_id=a.id AND u.status='DISPATCHED' AND u.kind='INDEPENDENT'
+ AND u.current_attempt_id=a.id AND u.status='DISPATCHED' AND (u.kind='INDEPENDENT' OR EXISTS(SELECT 1 FROM dispatchable_resource_attempts ra WHERE ra.attempt_id=a.id))
  AND j.stop_reason IS NULL AND j.status IN ('GENERATING','ACTIVE')
  AND n.session_epoch=a.executor_session_epoch AND n.lease_until>TIMESTAMPADD(MICROSECOND, MICROSECOND(CURRENT_TIMESTAMP(6)), UTC_TIMESTAMP())
 ORDER BY o.message_id FOR UPDATE OF o SKIP LOCKED
@@ -475,6 +475,7 @@ WHERE o.available_at <= TIMESTAMPADD(MICROSECOND, MICROSECOND(CURRENT_TIMESTAMP(
  AND u.current_attempt_id=a.id AND u.status='DISPATCHED' AND u.kind='INDEPENDENT'
  AND j.stop_reason IS NULL AND j.status IN ('GENERATING','ACTIVE')
  AND n.session_epoch=a.executor_session_epoch AND n.lease_until>TIMESTAMPADD(MICROSECOND, MICROSECOND(CURRENT_TIMESTAMP(6)), UTC_TIMESTAMP())
+
 ORDER BY o.available_at, o.message_id LIMIT ?
 `
 
@@ -495,6 +496,59 @@ func (q *Queries) ScanDueOutbox(ctx context.Context, limit int32) ([]ScanDueOutb
 	var items []ScanDueOutboxRow
 	for rows.Next() {
 		var i ScanDueOutboxRow
+		if err := rows.Scan(
+			&i.MessageID,
+			&i.JobID,
+			&i.UnitID,
+			&i.NodeID,
+			&i.AttemptID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const scanDueResourceOutbox = `-- name: ScanDueResourceOutbox :many
+SELECT o.message_id, j.id AS job_id, u.id AS unit_id, n.id AS node_id, a.id AS attempt_id
+FROM outbox_events o FORCE INDEX (outbox_resource_due)
+STRAIGHT_JOIN execution_attempts a ON a.id=o.attempt_id
+STRAIGHT_JOIN execution_units u ON u.id=a.execution_unit_id
+STRAIGHT_JOIN jobs j ON j.id=u.job_id
+STRAIGHT_JOIN executor_nodes n ON n.id=a.executor_id
+WHERE o.resource_dispatch=1 AND o.available_at <= TIMESTAMPADD(MICROSECOND, MICROSECOND(CURRENT_TIMESTAMP(6)), UTC_TIMESTAMP())
+ AND o.command_kind='EXECUTE' AND a.status='ASSIGNED'
+ AND u.current_attempt_id=a.id AND u.status='DISPATCHED' AND (u.kind='VERSION' AND EXISTS(SELECT 1 FROM dispatchable_resource_attempts ra WHERE ra.attempt_id=a.id))
+ AND j.stop_reason IS NULL AND j.status IN ('GENERATING','ACTIVE')
+ AND n.session_epoch=a.executor_session_epoch AND n.lease_until>TIMESTAMPADD(MICROSECOND, MICROSECOND(CURRENT_TIMESTAMP(6)), UTC_TIMESTAMP())
+
+ORDER BY o.available_at, o.message_id LIMIT ?
+`
+
+type ScanDueResourceOutboxRow struct {
+	MessageID string
+	JobID     int64
+	UnitID    int64
+	NodeID    string
+	AttemptID int64
+}
+
+func (q *Queries) ScanDueResourceOutbox(ctx context.Context, limit int32) ([]ScanDueResourceOutboxRow, error) {
+	rows, err := q.db.QueryContext(ctx, scanDueResourceOutbox, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ScanDueResourceOutboxRow
+	for rows.Next() {
+		var i ScanDueResourceOutboxRow
 		if err := rows.Scan(
 			&i.MessageID,
 			&i.JobID,

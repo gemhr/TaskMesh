@@ -86,6 +86,24 @@ func (s *Service) sweep(ctx context.Context, job int64) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	if done {
+		terminal := "CANCELLED"
+		if source == "PLANNER" {
+			terminal = "SKIPPED"
+		}
+		changed, e := tx.ExecContext(ctx, `UPDATE environment_runs SET status=? WHERE job_id=? AND status='PLANNED' ORDER BY id LIMIT 64`, terminal, job)
+		if e != nil {
+			return false, e
+		}
+		closed, e := changed.RowsAffected()
+		if e != nil {
+			return false, e
+		}
+		if closed == 64 {
+			done = false
+			n += closed
+		}
+	}
 	if last != after || done {
 		if err = one(tx.ExecContext(ctx, "UPDATE job_stops SET sweep_after=?,sweep_done=? WHERE job_id=? AND sweep_done=FALSE", last, done, job)); err != nil {
 			return false, err
@@ -97,7 +115,7 @@ func (s *Service) sweep(ctx context.Context, job int64) (bool, error) {
 // 扫描稳定 plan_key。仍有效的发布认领保留其 T6 正向结算窗口。
 func sweepUnits(ctx context.Context, tx *sql.Tx, job, after int64, state string) (int64, bool, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT u.plan_key,u.id,u.current_attempt_id,
- u.kind='INDEPENDENT' AND u.status IN ('PLANNED','DISPATCHED') AND NOT EXISTS (
+ u.status IN ('PLANNED','DISPATCHED') AND NOT EXISTS (
    SELECT 1 FROM execution_attempts a FORCE INDEX(execution_unit_id) LEFT JOIN execution_start_grants g ON g.attempt_id=a.id
    WHERE a.execution_unit_id=u.id AND (g.attempt_id IS NOT NULL OR
     (a.status<>'REVOKED' AND NOT (a.id <=> u.current_attempt_id AND a.status IN ('ASSIGNED','RECEIVED'))))),
@@ -160,6 +178,9 @@ func disposeUnits(ctx context.Context, tx *sql.Tx, units, attempts []any, state 
 	}
 	if n != int64(len(units)) {
 		return ErrConflict
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE case_executions SET state='NOT_RUN',reason='JOB_STOP' WHERE execution_unit_id IN (`+unitKeys+`) AND state='PLANNED'`, units...); err != nil {
+		return err
 	}
 	if len(attempts) == 0 {
 		return nil

@@ -21,7 +21,8 @@ func readStopProgress(ctx context.Context, tx *sql.Tx, p *Progress) error {
 	err = tx.QueryRowContext(ctx, `SELECT s.sweep_done,
  IF(s.sweep_done,0,(SELECT COUNT(*) FROM execution_units WHERE job_id=s.job_id AND plan_key>s.sweep_after)),
  (SELECT COUNT(*) FROM execution_attempts a JOIN execution_units u ON u.id=a.execution_unit_id
- JOIN execution_start_grants g ON g.attempt_id=a.id LEFT JOIN execution_safety_evidence e ON e.attempt_id=a.id WHERE u.job_id=s.job_id AND COALESCE(e.decision,'')<>'SAFE')
+ JOIN execution_start_grants g ON g.attempt_id=a.id LEFT JOIN execution_safety_evidence e ON e.attempt_id=a.id
+ LEFT JOIN resource_safety_settlements p ON p.attempt_id=a.id WHERE u.job_id=s.job_id AND IF(u.kind='VERSION',p.attempt_id IS NULL,COALESCE(e.decision,'')<>'SAFE'))
  FROM job_stops s WHERE s.job_id=?`, p.JobID).
 		Scan(&p.StopSweepDone, &p.StopUnitsUnscanned, &p.StopGrantsToReconcile)
 	if err != nil {
@@ -57,13 +58,14 @@ func readStopProgress(ctx context.Context, tx *sql.Tx, p *Progress) error {
 }
 
 func readEvidenceProgress(ctx context.Context, tx *sql.Tx, p *Progress) error {
-	return tx.QueryRowContext(ctx, `SELECT COUNT(e.attempt_id),COALESCE(SUM(e.decision='SAFE'),0),
- COALESCE(SUM(g.attempt_id IS NOT NULL AND COALESCE(e.decision,'')<>'SAFE' AND NOT (u.current_attempt_id <=> a.id)),0),
- COALESCE(SUM(g.attempt_id IS NOT NULL AND COALESCE(e.decision,'')<>'SAFE' AND
+	return tx.QueryRowContext(ctx, `SELECT COUNT(e.attempt_id),COALESCE(SUM(e.decision='SAFE' OR p.attempt_id IS NOT NULL),0),
+ COALESCE(SUM(g.attempt_id IS NOT NULL AND IF(u.kind='VERSION',p.attempt_id IS NULL,COALESCE(e.decision,'')<>'SAFE') AND NOT (u.current_attempt_id <=> a.id)),0),
+ COALESCE(SUM(g.attempt_id IS NOT NULL AND IF(u.kind='VERSION',p.attempt_id IS NULL,COALESCE(e.decision,'')<>'SAFE') AND
  (a.status='RECONCILING' OR n.session_epoch<>a.executor_session_epoch OR n.lease_until<=UTC_TIMESTAMP(6))),0),
- COALESCE(SUM(g.attempt_id IS NOT NULL AND u.kind<>'INDEPENDENT'),0)
+ COALESCE(SUM(g.attempt_id IS NOT NULL AND u.kind='VERSION' AND p.attempt_id IS NULL),0)
  FROM execution_units u JOIN execution_attempts a ON a.execution_unit_id=u.id
  JOIN executor_nodes n ON n.id=a.executor_id LEFT JOIN execution_start_grants g ON g.attempt_id=a.id
- LEFT JOIN execution_safety_evidence e ON e.attempt_id=a.id WHERE u.job_id=?`, p.JobID).
+ LEFT JOIN execution_safety_evidence e ON e.attempt_id=a.id
+ LEFT JOIN resource_safety_settlements p ON p.attempt_id=a.id WHERE u.job_id=?`, p.JobID).
 		Scan(&p.SafetyReceived, &p.SafetyDecided, &p.HistoricalRisk, &p.ReconcilePending, &p.ResourcePending)
 }
