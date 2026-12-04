@@ -22,26 +22,39 @@ const leaseSeconds = 15
 
 type Service struct {
 	pb.UnimplementedExecutorControlServer
-	db                   *sql.DB
-	gate                 chan struct{}
-	commandGate          chan struct{}
-	resourceLeaseSeconds int
+	db, leaseDB                  *sql.DB
+	gate                         chan struct{}
+	heartbeatGate, heartbeatWait chan struct{}
+	renewalGate, renewalWait     chan struct{}
+	controlGate                  chan struct{}
+	commandGate                  chan struct{}
+	resultGate, safetyGate       chan struct{}
+	registerGate                 chan struct{}
+	resourceLeaseSeconds         int
 }
 
-func New(db *sql.DB) *Service {
-	limit := db.Stats().MaxOpenConnections
-	commandSlots := 32
-	if limit > 0 {
-		commandSlots = min(commandSlots, max(1, limit-2))
+func New(db *sql.DB) *Service { return NewWithLeasePool(db, db) }
+
+const LeasePoolOpen, LeasePoolIdle = 8, 8
+
+// NewWithLeasePool 保留心跳和续期的数据库连接。两类额度之和不超过独立池上限。
+func NewWithLeasePool(db, leaseDB *sql.DB) *Service {
+	return &Service{
+		db: db, leaseDB: leaseDB,
+		gate:          make(chan struct{}, 64),
+		heartbeatGate: make(chan struct{}, 6), heartbeatWait: make(chan struct{}, 24),
+		renewalGate: make(chan struct{}, 2), renewalWait: make(chan struct{}, 12),
+		controlGate: make(chan struct{}, 8), commandGate: make(chan struct{}, 4), resultGate: make(chan struct{}, 2),
+		safetyGate: make(chan struct{}, 2), registerGate: make(chan struct{}, 8),
+		resourceLeaseSeconds: 900,
 	}
-	return &Service{db: db, gate: make(chan struct{}, 64), commandGate: make(chan struct{}, commandSlots), resourceLeaseSeconds: 900}
 }
 
 func (s *Service) RegisterExecutor(ctx context.Context, r *pb.RegisterExecutorRequest) (*pb.ExecutorSession, error) {
 	if !validIdentity(r.GetExecutorId(), r.GetInstanceId(), r.GetCredential()) || !opaquePattern.MatchString(r.GetVolumeId()) || r.GetCapabilities() != "INDEPENDENT" {
 		return nil, status.Error(codes.InvalidArgument, "invalid executor registration")
 	}
-	return transact(ctx, s.gate, func(ctx context.Context, tx *sql.Tx) (*pb.ExecutorSession, error) {
+	return transact(ctx, s.registerGate, func(ctx context.Context, tx *sql.Tx) (*pb.ExecutorSession, error) {
 		id := r.ExecutorId
 		if _, err := tx.ExecContext(ctx, `INSERT INTO executor_nodes(id,session_epoch,lease_until,capabilities)
   VALUES (?,0,UTC_TIMESTAMP(6),'INDEPENDENT') ON DUPLICATE KEY UPDATE id=executor_nodes.id`, id); err != nil {
@@ -108,13 +121,18 @@ func (s *Service) RegisterExecutor(ctx context.Context, r *pb.RegisterExecutorRe
 			return nil, err
 		}
 		return readLease(ctx, tx, id, volume, r.InstanceId, epoch)
-	}, s.db)
+	}, s.db, s.gate)
 }
 
 func (s *Service) Heartbeat(ctx context.Context, r *pb.HeartbeatRequest) (*pb.ExecutorSession, error) {
 	if !validIdentity(r.GetExecutorId(), r.GetInstanceId(), r.GetCredential()) || r.GetSessionEpoch() < 1 {
 		return nil, status.Error(codes.InvalidArgument, "invalid heartbeat")
 	}
+	release, err := acquireLeaseSlot(ctx, s.heartbeatGate, s.heartbeatWait)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	return transact(ctx, s.gate, func(ctx context.Context, tx *sql.Tx) (*pb.ExecutorSession, error) {
 		id := r.ExecutorId
 		var epoch int64
@@ -154,7 +172,7 @@ func (s *Service) Heartbeat(ctx context.Context, r *pb.HeartbeatRequest) (*pb.Ex
 			return nil, status.Error(codes.FailedPrecondition, "session expired")
 		}
 		return readLease(ctx, tx, id, volume, r.InstanceId, epoch)
-	}, s.db)
+	}, s.leaseDB)
 }
 
 func validIdentity(id, instance string, credential []byte) bool {
@@ -171,7 +189,9 @@ func readLease(ctx context.Context, tx *sql.Tx, id, volume, instance string, epo
 	if remaining < 1000 {
 		return nil, status.Error(codes.FailedPrecondition, "session expired")
 	}
-	return &pb.ExecutorSession{ExecutorId: id, VolumeId: volume, InstanceId: instance, SessionEpoch: epoch, LeaseRemainingMs: remaining / 1000}, nil
+	// UPDATE 和读回使用不同 SQL 语句的时钟。回执预算不能因其间时钟回拨超过协议上限。
+	remainingMS := min(remaining/1000, leaseSeconds*1000)
+	return &pb.ExecutorSession{ExecutorId: id, VolumeId: volume, InstanceId: instance, SessionEpoch: epoch, LeaseRemainingMs: remainingMS}, nil
 }
 
 func acquireSlots(ctx context.Context, gates ...chan struct{}) (func(), error) {
@@ -194,6 +214,34 @@ func acquireSlots(ctx context.Context, gates ...chan struct{}) (func(), error) {
 		}
 	}
 	return release, nil
+}
+
+// 关键租约流量容纳短突发。等候者不持有数据库连接或全局执行槽。
+func acquireLeaseSlot(ctx context.Context, active, queued chan struct{}) (func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, status.FromContextError(err).Err()
+	}
+	release := func() { <-active }
+	select {
+	case active <- struct{}{}:
+		return release, nil
+	default:
+	}
+	waitDone, err := acquireSlots(ctx, queued)
+	if err != nil {
+		return nil, err
+	}
+	defer waitDone()
+	timer := time.NewTimer(60 * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case active <- struct{}{}:
+		return release, nil
+	case <-ctx.Done():
+		return nil, status.FromContextError(ctx.Err()).Err()
+	case <-timer.C:
+		return nil, status.Error(codes.ResourceExhausted, "executor lease admission timed out")
+	}
 }
 
 func transact[T any](ctx context.Context, gate chan struct{}, f func(context.Context, *sql.Tx) (*T, error), db *sql.DB, shared ...chan struct{}) (*T, error) {

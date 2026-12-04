@@ -2,10 +2,10 @@ package executor
 
 import (
 	"context"
-	"time"
 
 	pb "github.com/gemhr/TaskMesh/gen/taskmesh/control/v1"
 	"github.com/gemhr/TaskMesh/internal/platform/journal"
+	"github.com/gemhr/TaskMesh/internal/platform/resourcelease"
 )
 
 func (c *CommandControl) resourceRequest(x journal.Receipt, launch string) *pb.ResourceAccessRequest {
@@ -14,15 +14,18 @@ func (c *CommandControl) resourceRequest(x journal.Receipt, launch string) *pb.R
 		ResourceId: e.ResourceID, ResourceFencingToken: e.ResourceToken, LaunchId: launch}
 }
 
-func (c *CommandControl) renewResource(ctx context.Context, cancelExecution context.CancelCauseFunc, p *pb.ResourceAccessRequest, remaining int64) {
-	// 请求字段由本协程独占。最长间隔不依赖本机时间与数据库时间一致。
+func (c *CommandControl) renewResource(ctx context.Context, cancelExecution context.CancelCauseFunc, p *pb.ResourceAccessRequest, lease *resourcelease.Lease) {
+	defer lease.Close()
+	// 同一执行身份的请求由本协程串行发送。
 	p.Renew = true
-	for waitSession(ctx, min(30*time.Second, time.Duration(remaining)*time.Millisecond/3)) {
-		ack, err := controlCall(ctx, func(call context.Context) (*pb.ResourceAccessReceipt, error) { return c.client.AccessResource(call, p) })
+	for ctx.Err() == nil {
+		err := lease.Renew(lease.NormalDelay(), func(call context.Context, _ bool) (int64, error) {
+			ack, err := c.client.AccessResource(call, p)
+			return ack.GetLeaseRemainingMs(), err
+		})
 		if err != nil {
 			cancelExecution(err)
 			return
 		}
-		remaining = ack.LeaseRemainingMs
 	}
 }

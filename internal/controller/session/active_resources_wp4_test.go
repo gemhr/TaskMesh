@@ -2,8 +2,10 @@ package session
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"os"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -12,25 +14,47 @@ import (
 	"github.com/gemhr/TaskMesh/internal/controller/aggregation"
 	"github.com/gemhr/TaskMesh/internal/controller/outbox"
 	"github.com/gemhr/TaskMesh/internal/controller/scheduler"
+	"github.com/gemhr/TaskMesh/internal/platform/mysql"
+	"github.com/gemhr/TaskMesh/internal/platform/resourcelease"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/protobuf/proto"
 )
 
 func TestActiveResourceRenewalWP4(t *testing.T) {
 	_, db, dir := real(t)
-	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Minute)
+	soak := wp3SoakDuration(t)
+	wp3 := os.Getenv("TASKMESH_STAGE10_WP3") == "1"
+	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Minute+soak)
 	defer cancel()
 	n := 3000
 	if os.Getenv("TASKMESH_WP4_LIMITED_RESOURCES") == "1" {
 		n = 1000
 	}
-	svc := New(db)
+	mode := os.Getenv("TASKMESH_STAGE10_WP2_MODE")
+	final := mode == "Final" || mode == "Priority"
+	leaseDB := db
+	if final || mode == "Pool" {
+		cfg, err := mysql.FromEnv()
+		must(t, err)
+		cfg.InterpolateParams = true // 与 WP1 固定容量对照使用同一客户端协议。
+		cfg.MaxOpen, cfg.MaxIdle = LeasePoolOpen, LeasePoolIdle
+		leaseDB, err = mysql.Open(ctx, cfg)
+		must(t, err)
+		defer leaseDB.Close()
+	}
+	svc := NewWithLeasePool(db, leaseDB)
 	endpoint := serveFixture(t, ctx, svc)
 	var clients [16]pb.ExecutorControlClient
 	for i := range clients {
 		clients[i] = client(t, endpoint)
 	}
 	plan := makeSequencePlan(n, 1, "renewal")
+	if soak > 0 {
+		// 承载长生命周期的 Job 使用单版本；并行的小 Job 单独覆盖三版本 HANDOFF。
+		for i := range plan.Environments {
+			plan.Environments[i].Versions = plan.Environments[i].Versions[:1]
+		}
+	}
 	job := generateSequence(t, ctx, db, "wp4-active-renewal", plan)
 	envs := make([]int64, n)
 	rows, err := db.QueryContext(ctx, "SELECT id FROM environment_runs WHERE job_id=? ORDER BY environment_plan_key", job)
@@ -47,19 +71,32 @@ func TestActiveResourceRenewalWP4(t *testing.T) {
 	sessions := make([]*pb.ExecutorSession, n)
 	bindings := make([]scheduler.Binding, n)
 	keys := make([]*pb.ResourceAccessRequest, n)
+	issued := make([]time.Time, n)
+	remaining := make([]int64, n)
+	initialReports := make([]*pb.ReportExecutionRequest, n)
+	nodes := make([]wp3Session, n)
 	sch := scheduler.New(db)
 	heartCtx, stopHearts := context.WithCancel(ctx)
 	var heartbeats sync.WaitGroup
 	defer func() { stopHearts(); heartbeats.Wait() }()
 	var warmHeartStats, heartStats, controlStats, renewalStats, nextVersionStats fleetSamples
 	measure := make(chan struct{})
+	finishedMeasure := make(chan struct{})
 	sequenceFan(t, n, 5, func(i int) {
 		c := clients[i%len(clients)]
 		reg := request(fmt.Sprintf("wp4-active-%04d", i), 1)
+		sent := time.Now()
 		session, err := c.RegisterExecutor(ctx, reg)
 		must(t, err)
 		regs[i], sessions[i] = reg, session
+		if wp3 {
+			nodes[i].start(heartCtx, reg, session, sent)
+		}
 		heartbeats.Go(func() {
+			if wp3 {
+				nodes[i].heartbeat(c, measure, finishedMeasure, &warmHeartStats, &heartStats)
+				return
+			}
 			delay := 5 * time.Second
 			retry := false
 			for {
@@ -128,26 +165,77 @@ func TestActiveResourceRenewalWP4(t *testing.T) {
 			}
 			k := &pb.ResourceAccessRequest{Session: id, JobId: job, ExecutionUnitId: r.Report.ExecutionUnitId, AttemptId: x.AttemptID,
 				ResourceId: bindings[i].Resource, ResourceFencingToken: bindings[i].Token, LaunchId: r.Report.LaunchId}
-			_, err = c.AccessResource(call, k)
+			sentAt := time.Now()
+			ack, err := c.AccessResource(call, k)
 			if err == nil {
-				keys[i] = k
+				keys[i], issued[i], remaining[i], initialReports[i] = k, sentAt, ack.GetLeaseRemainingMs(), r
 			}
 			return err
 		}))
 	})
+	if os.Getenv("TASKMESH_STAGE10_DEPLOYMENT") == "1" {
+		startStopController(t, ctx, dir, "wp3-authority")
+		for i := range clients {
+			clients[i] = client(t, os.Getenv("TASKMESH_GRPC_ADDR"))
+		}
+		for i := range nodes {
+			nodes[i].useClient(clients[i%len(clients)])
+		}
+	}
+	profileBefore := stage10Snapshot(t, ctx, dir, "before", db)
 	pool := db.Stats()
+	leasePool := leaseDB.Stats()
 	before := mysqlCounters(t, ctx, db)
 	start := time.Now()
 	close(measure)
+	stopPoolSample := make(chan struct{})
+	poolSamples := make(chan [][2]sql.DBStats, 1)
+	go func() {
+		tick := time.NewTicker(time.Second)
+		defer tick.Stop()
+		var samples [][2]sql.DBStats
+		for {
+			select {
+			case <-tick.C:
+				samples = append(samples, [2]sql.DBStats{db.Stats(), leaseDB.Stats()})
+			case <-stopPoolSample:
+				poolSamples <- samples
+				return
+			}
+		}
+	}()
 	span := 65 * time.Second
+	if soak > 0 {
+		span = soak
+	}
+	endWindow := start.Add(span)
+	var stopObserve func()
+	if wp3 {
+		stopObserve = wp3Observe(t, ctx, dir, db, leaseDB, nodes, &heartStats, &controlStats, &renewalStats, start)
+		defer stopObserve()
+	}
+	noControl := os.Getenv("TASKMESH_STAGE10_NO_CONTROL") == "1"
+	peak := os.Getenv("TASKMESH_STAGE10_PEAK") == "1"
 	var workers sync.WaitGroup
+	if os.Getenv("TASKMESH_STAGE10_PROFILE") == "1" {
+		workers.Go(func() {
+			time.Sleep(35 * time.Second)
+			stage10Goroutines(t, dir)
+		})
+	}
 	renewals := make([]int, n)
+	renewalResults := make([]wp3Renewal, n)
+	localStops := make([]error, n)
+	controlChanges := make([]int, n)
 	for i, key := range keys {
 		c := clients[i%len(clients)]
 		workers.Go(func() {
+			if noControl {
+				return
+			}
 			timer := time.NewTimer(time.Duration(i) * 2 * time.Second / time.Duration(n))
 			defer timer.Stop()
-			for range 100 {
+			for {
 				select {
 				case <-ctx.Done():
 					return
@@ -157,9 +245,20 @@ func TestActiveResourceRenewalWP4(t *testing.T) {
 				if at.Sub(start) >= span {
 					return
 				}
-				call, closeCall := context.WithTimeout(ctx, time.Second)
-				_, err := c.GetExecutionControl(call, &pb.ExecutionControlRequest{Session: key.Session, BoundedScan: true, Limit: 100})
+				callCtx := ctx
+				if wp3 {
+					callCtx = nodes[i].ctx
+				}
+				call, closeCall := context.WithTimeout(callCtx, time.Second)
+				req := &pb.ExecutionControlRequest{Session: key.Session, BoundedScan: true, Limit: 100}
+				if mode == "Priority" {
+					req.PriorityAttemptIds = []int64{key.AttemptId}
+				}
+				page, err := c.GetExecutionControl(call, req)
 				closeCall()
+				if err == nil && len(page.GetIntents())+len(page.GetPriorityIntents()) > 0 {
+					controlChanges[i]++
+				}
 				controlStats.save(err, at, false)
 				timer.Reset(jitterFleet(2 * time.Second))
 			}
@@ -167,7 +266,56 @@ func TestActiveResourceRenewalWP4(t *testing.T) {
 		workers.Go(func() {
 			renew := proto.CloneOf(key)
 			renew.Renew = true
-			timer := time.NewTimer(time.Duration(i) * 30 * time.Second / time.Duration(n))
+			delay := time.Duration(i) * 30 * time.Second / time.Duration(n)
+			if peak && i < 240 {
+				delay = max(0, time.Until(start.Add(8*time.Second)))
+			}
+			if final {
+				parent := ctx
+				if wp3 {
+					parent = nodes[i].ctx
+				}
+				run, cancel := context.WithCancelCause(parent)
+				defer cancel(nil)
+				lease, err := resourcelease.New(run, cancel, issued[i], remaining[i])
+				if err != nil {
+					localStops[i] = err
+					return
+				}
+				defer lease.Close()
+				firstExpiry := issued[i].Add(time.Duration(remaining[i]) * time.Millisecond)
+				for soak > 0 || renewals[i] < 2 {
+					if soak > 0 && time.Now().Add(delay).After(endWindow) {
+						renewalResults[i].NotDue++
+						break
+					}
+					renewalResults[i].Due++
+					err = lease.Renew(delay, func(call context.Context, retry bool) (int64, error) {
+						at := time.Now()
+						ack, err := c.AccessResource(call, renew)
+						renewalStats.save(err, at, retry)
+						return ack.GetLeaseRemainingMs(), err
+					})
+					if err != nil {
+						cancel(err)
+						localStops[i] = err
+						renewalResults[i].Failure = err.Error()
+						return
+					}
+					renewals[i]++
+					renewalResults[i].Confirmed++
+					renewalResults[i].LatestSafeMS = time.Until(lease.Deadline()).Milliseconds()
+					if time.Now().After(endWindow) {
+						renewalResults[i].Drained++
+					}
+					if time.Now().After(firstExpiry) {
+						renewalResults[i].Crossed++
+					}
+					delay = lease.NormalDelay()
+				}
+				return
+			}
+			timer := time.NewTimer(delay)
 			defer timer.Stop()
 			for range 2 {
 				select {
@@ -182,6 +330,9 @@ func TestActiveResourceRenewalWP4(t *testing.T) {
 			}
 		})
 	}
+	if peak {
+		workers.Go(func() { wp3RegistrationPeak(t, ctx, clients[:], dir, start) })
+	}
 	workers.Go(func() {
 		timer := time.NewTimer(20 * time.Second)
 		defer timer.Stop()
@@ -190,12 +341,17 @@ func TestActiveResourceRenewalWP4(t *testing.T) {
 			return
 		case <-timer.C:
 		}
+		if os.Getenv("TASKMESH_STAGE10_DEPLOYMENT") == "1" {
+			return // 部署对照采用独立进程后台流程，避免与显式夹具认领同一 Outbox。
+		}
 		// 在独立小 Job 上使用正式 T4 到 T10 和后继放行，不撤下已测的活跃资源。
 		extra := request("wp4-active-extra", 1)
 		c := clients[0]
 		ss, err := c.RegisterExecutor(ctx, extra)
 		must(t, err)
-		keepWP3Lease(t, ctx, c, extra, ss)
+		extraCtx, stopExtra := context.WithCancel(ctx)
+		defer stopExtra()
+		keepWP3Lease(t, extraCtx, c, extra, ss)
 		slot, err := sch.RegisterResource(ctx, extra.ExecutorId, controlledResource, "wp4-extra", extra.ExecutorId)
 		must(t, err)
 		must(t, sch.SetHealth(ctx, slot, "HEALTHY"))
@@ -239,14 +395,37 @@ func TestActiveResourceRenewalWP4(t *testing.T) {
 	})
 	workers.Wait()
 	end := time.Since(start)
-	stopHearts()
-	heartbeats.Wait()
+	close(finishedMeasure)
+	close(stopPoolSample)
+	evidence(t, dir, "wp2-pool-samples", <-poolSamples)
+	profileAfter := stage10Snapshot(t, ctx, dir, "after", db)
+	if profileAfter != nil {
+		for key, count := range profileAfter {
+			if key != "Threads_connected" {
+				profileAfter[key] = count - profileBefore[key]
+			}
+		}
+		evidence(t, dir, "mysql-window-status", profileAfter)
+	}
+	stage10Explain(t, ctx, dir, db, keys[0].Session.ExecutorId)
 	invalid := proto.CloneOf(keys[0])
 	invalid.ResourceFencingToken++
 	_, err = clients[0].AccessResource(ctx, invalid)
 	expectControl(t, err, codes.FailedPrecondition)
 	after := mysqlCounters(t, ctx, db)
 	finalPool := db.Stats()
+	finalLeasePool := leaseDB.Stats()
+	cancelled, changes := 0, 0
+	for i, stop := range localStops {
+		if stop != nil {
+			cancelled++
+		}
+		changes += controlChanges[i]
+	}
+	evidence(t, dir, "stage10-wp2-pools", map[string]any{"mode": mode, "main_before": pool, "main_after": finalPool,
+		"lease_before": leasePool, "lease_after": finalLeasePool, "same_pool": db == leaseDB, "control_slots": cap(svc.controlGate), "heartbeat_slots": cap(svc.heartbeatGate), "renewal_slots": cap(svc.renewalGate),
+		"local_cancellations": cancelled, "control_changes": changes, "logical_renewals": 2 * n,
+		"lease_waits": finalLeasePool.WaitCount - leasePool.WaitCount, "lease_wait_us": (finalLeasePool.WaitDuration - leasePool.WaitDuration).Microseconds()})
 	var active, expiredResources, expiredNodes, epochChanged, mismatches int
 	must(t, db.QueryRowContext(ctx, `SELECT COUNT(*),SUM(e.lease_until<=UTC_TIMESTAMP(6)),
  SUM(n.lease_until<=UTC_TIMESTAMP(6)),SUM(n.session_epoch<>1),
@@ -274,7 +453,29 @@ func TestActiveResourceRenewalWP4(t *testing.T) {
 		"pool_waits": finalPool.WaitCount - pool.WaitCount, "pool_wait_us": (finalPool.WaitDuration - pool.WaitDuration).Microseconds(),
 		"row_lock_waits": after["Innodb_row_lock_waits"] - before["Innodb_row_lock_waits"], "row_lock_ms": after["Innodb_row_lock_time"] - before["Innodb_row_lock_time"],
 		"setup": setup.record(), "warmup_heartbeats": warmHeartStats.record(), "resource_lease_seconds": 900, "isolated_fixture_resources_disposed_by_teardown": true})
-	if active != n || unique != n || twice != n || expiredResources+expiredNodes+epochChanged+mismatches != 0 {
+	if wp3 {
+		evidence(t, dir, "session-identities", wp3Identities(nodes))
+		evidence(t, dir, "renewal-identities", renewalResults)
+		wp3CenterSessions(t, ctx, db, dir, n)
+	}
+	if soak > 0 {
+		if active == n && cancelled == 0 && expiredResources+expiredNodes+epochChanged+mismatches == 0 && wp3Lost(nodes) == 0 {
+			wp3Settle(t, ctx, db, svc, clients[:], dir, job, envs, keys, initialReports)
+		}
+		if span > 900*time.Second {
+			for i, r := range renewalResults {
+				if r.Crossed == 0 || r.Due != r.Confirmed || r.NotDue != 1 {
+					t.Fatalf("跨租约或续期机会未收敛，身份 %d: %+v", i, r)
+				}
+			}
+		}
+	}
+	stopHearts()
+	heartbeats.Wait()
+	if soak > 0 {
+		runtime.GC()
+	}
+	if active != n || unique != n || (soak == 0 && twice != n) || cancelled != 0 || wp3Lost(nodes) != 0 || expiredResources+expiredNodes+epochChanged+mismatches != 0 {
 		t.Fatal(active, unique, twice, expiredResources, expiredNodes, epochChanged, mismatches)
 	}
 }

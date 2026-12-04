@@ -21,20 +21,17 @@ func (s *Service) GetExecutionControl(ctx context.Context, r *pb.ExecutionContro
 			return nil, status.Error(codes.InvalidArgument, "invalid priority attempt")
 		}
 	}
-	if r.GetBoundedScan() && r.GetAfterAttemptId() == 0 && r.GetThroughAttemptId() == 0 && len(r.GetPriorityAttemptIds()) == 0 {
-		empty, err := s.idleControl(ctx, i)
-		if err != nil {
-			return nil, err
-		}
-		if empty {
-			return &pb.ExecutionControlReply{}, nil
-		}
-	}
 	limit := int(r.GetLimit())
 	if limit == 0 {
 		limit = 50
 	}
-	return transact(ctx, s.commandGate, func(ctx context.Context, tx *sql.Tx) (*pb.ExecutionControlReply, error) {
+	if r.GetBoundedScan() && r.GetAfterAttemptId() == 0 && r.GetThroughAttemptId() == 0 {
+		page, err := s.emptyControlPage(ctx, r, limit)
+		if page != nil || err != nil {
+			return page, err
+		}
+	}
+	return transact(ctx, s.controlGate, func(ctx context.Context, tx *sql.Tx) (*pb.ExecutionControlReply, error) {
 		if err := lockCommandSession(ctx, tx, i); err != nil {
 			return nil, err
 		}

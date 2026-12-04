@@ -26,7 +26,7 @@ type fleetSamples struct {
 	mu                         sync.Mutex
 	OK, Attempts, RetryOffered int
 	RC                         map[string]int
-	Lat                        []int64
+	Lat, SuccessLat, FailedLat []int64
 }
 
 func (s *fleetSamples) save(err error, start time.Time, retry bool) {
@@ -36,11 +36,14 @@ func (s *fleetSamples) save(err error, start time.Time, retry bool) {
 	if retry {
 		s.RetryOffered++
 	}
-	s.Lat = append(s.Lat, time.Since(start).Microseconds())
+	elapsed := time.Since(start).Microseconds()
+	s.Lat = append(s.Lat, elapsed)
 	if err == nil {
 		s.OK++
+		s.SuccessLat = append(s.SuccessLat, elapsed)
 		return
 	}
+	s.FailedLat = append(s.FailedLat, elapsed)
 	if s.RC == nil {
 		s.RC = map[string]int{}
 	}
@@ -48,14 +51,23 @@ func (s *fleetSamples) save(err error, start time.Time, retry bool) {
 }
 
 func (s *fleetSamples) record() map[string]any {
-	slices.Sort(s.Lat)
-	value := [3]int64{}
-	if len(s.Lat) > 0 {
-		for i, p := range []int{50, 95, 99} {
-			value[i] = s.Lat[(len(s.Lat)*p-1)/100]
-		}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return map[string]any{"offered": s.Attempts, "completed": s.OK, "codes": s.RC, "retry_offered": s.RetryOffered,
+		"p50_p95_p99_us": fleetQuantiles(s.Lat), "success_p50_p95_p99_us": fleetQuantiles(s.SuccessLat),
+		"failure_p50_p95_p99_us": fleetQuantiles(s.FailedLat)}
+}
+
+func fleetQuantiles(values []int64) [3]int64 {
+	if len(values) == 0 {
+		return [3]int64{}
 	}
-	return map[string]any{"offered": s.Attempts, "completed": s.OK, "codes": s.RC, "retry_offered": s.RetryOffered, "p50_p95_p99_us": value}
+	slices.Sort(values)
+	var result [3]int64
+	for i, p := range []int{50, 95, 99} {
+		result[i] = values[(len(values)*p-1)/100]
+	}
+	return result
 }
 
 func jitterFleet(base time.Duration) time.Duration {

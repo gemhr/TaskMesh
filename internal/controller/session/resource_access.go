@@ -32,7 +32,17 @@ func (s *Service) AccessResource(ctx context.Context, r *pb.ResourceAccessReques
 		r.GetResourceFencingToken() < 1 || !opaquePattern.MatchString(r.GetLaunchId()) {
 		return nil, status.Error(codes.InvalidArgument, "invalid resource access identity")
 	}
-	return transact(ctx, s.commandGate, func(ctx context.Context, tx *sql.Tx) (*pb.ResourceAccessReceipt, error) {
+	db, gate := s.db, s.commandGate
+	shared := []chan struct{}{s.gate}
+	if r.Renew {
+		release, err := acquireLeaseSlot(ctx, s.renewalGate, s.renewalWait)
+		if err != nil {
+			return nil, err
+		}
+		defer release()
+		db, gate, shared = s.leaseDB, s.gate, nil
+	}
+	return transact(ctx, gate, func(ctx context.Context, tx *sql.Tx) (*pb.ResourceAccessReceipt, error) {
 		deny := status.Error(codes.FailedPrecondition, "resource access no longer authorized")
 		var live bool
 		if err := tx.QueryRowContext(ctx, `SELECT stop_reason IS NULL AND status IN ('ACTIVE','GENERATING') FROM jobs WHERE id=? FOR SHARE`, r.JobId).Scan(&live); err != nil {
@@ -126,5 +136,5 @@ func (s *Service) AccessResource(ctx context.Context, r *pb.ResourceAccessReques
 			return nil, deny
 		}
 		return &pb.ResourceAccessReceipt{LeaseRemainingMs: left}, nil
-	}, s.db, s.gate)
+	}, db, shared...)
 }

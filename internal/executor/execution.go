@@ -13,6 +13,7 @@ import (
 
 	pb "github.com/gemhr/TaskMesh/gen/taskmesh/control/v1"
 	"github.com/gemhr/TaskMesh/internal/platform/journal"
+	"github.com/gemhr/TaskMesh/internal/platform/resourcelease"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -161,18 +162,25 @@ func (c *CommandControl) executeWithRunner(ctx context.Context, root string, x j
 		if repeated.LaunchId != launch {
 			return errors.New("中心启动身份发生变化")
 		}
+		var lease *resourcelease.Lease
 		if x.Envelope.ResourceID != 0 {
 			access := c.resourceRequest(x, launch)
+			var sent time.Time
 			first, accessErr := controlCall(ctx, func(call context.Context) (*pb.ResourceAccessReceipt, error) {
+				sent = time.Now()
 				return c.client.AccessResource(call, access)
 			})
 			if accessErr != nil {
 				return accessErr
 			}
+			lease, err = resourcelease.New(ctx, cancelExecution, sent, first.GetLeaseRemainingMs())
+			if err != nil {
+				return err
+			}
 			renewalDone = make(chan struct{})
 			go func() {
 				defer close(renewalDone)
-				c.renewResource(ctx, cancelExecution, access, first.LeaseRemainingMs)
+				c.renewResource(ctx, cancelExecution, access, lease)
 			}()
 		}
 		gate.Lock()
@@ -187,7 +195,9 @@ func (c *CommandControl) executeWithRunner(ctx context.Context, root string, x j
 				return err
 			}
 		}
-		if !open || ctx.Err() != nil || c.authority.Err() != nil || !time.Now().Before(current) || !time.Now().Before(deadline) {
+		now := time.Now()
+		if !open || ctx.Err() != nil || c.authority.Err() != nil || !now.Before(current) || !now.Before(deadline) ||
+			(lease != nil && !now.Before(lease.Deadline())) {
 			return errors.New("本地启动门已关闭或授权过期")
 		}
 		startAttempted = true

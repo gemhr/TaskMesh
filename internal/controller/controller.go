@@ -28,6 +28,14 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		return err
 	}
 	defer db.Close()
+	leaseCfg := mysqlCfg
+	leaseCfg.MaxOpen, leaseCfg.MaxIdle = session.LeasePoolOpen, session.LeasePoolIdle
+	leaseDB, err := mysql.Open(ctx, leaseCfg)
+	if err != nil {
+		return err
+	}
+	defer leaseDB.Close()
+	sessions := session.NewWithLeasePool(db, leaseDB)
 
 	conn, err := broker.Dial(ctx, 5*time.Second)
 	if err != nil {
@@ -60,7 +68,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	scheduleDone := make(chan struct{})
 	go func() { defer close(scheduleDone); scheduler.New(db).Run(sweepCtx, log) }()
 	resourceDone := make(chan struct{})
-	go func() { defer close(resourceDone); session.New(db).RunResourceSettlement(sweepCtx, log) }()
+	go func() { defer close(resourceDone); sessions.RunResourceSettlement(sweepCtx, log) }()
 	dispatchDone := make(chan struct{})
 	go func() { defer close(dispatchDone); runResourceDispatch(sweepCtx, mysqlCfg, log) }()
 	defer func() {
@@ -73,7 +81,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	}()
 	err = control.Serve(ctx, address, cfg.ShutdownTimeout, func(address string) {
 		log.Info("service_started", "grpc_address", address, "mysql", "connected", "rabbitmq", "connected")
-	}, func(server *grpc.Server) { pb.RegisterExecutorControlServer(server, session.New(db)) })
+	}, func(server *grpc.Server) { pb.RegisterExecutorControlServer(server, sessions) })
 	log.Info("service_stopping")
 	return err
 }

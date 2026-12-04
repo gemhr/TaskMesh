@@ -102,13 +102,15 @@ func TestExecutorStopRealLinux(t *testing.T) {
 	planA := generation.Plan{ExecutorID: idA, Items: []string{"pass", "fail", "hold", "term", "ignore", "term", "ignore", "term", "ignore", "term", "ignore", "term", "ignore", "late"}}
 	planB := generation.Plan{ExecutorID: idB, Items: []string{"slow", "slow", "slow", "slow", "slow", "timeout", "slow", "slow", "slow", "slow", "slow", "slow"}}
 	orphan := generation.Plan{ExecutorID: idA, Items: []string{"orphan"}}
+	plannerPlan := generation.Plan{ExecutorID: idB, Items: append([]string(nil), planB.Items...)}
+	plannerPlan.Items[0] = "term"
 	type asset struct {
 		Executable     string
 		Args           []string
 		TimeoutSeconds int
 	}
 	assets := map[string]map[int]asset{}
-	for _, plan := range []generation.Plan{planA, planB, orphan} {
+	for _, plan := range []generation.Plan{planA, planB, orphan, plannerPlan} {
 		body, e := json.Marshal(plan)
 		must(t, e)
 		key := fmt.Sprintf("%x", sha256.Sum256(body))
@@ -253,6 +255,7 @@ func TestExecutorStopRealLinux(t *testing.T) {
 		return strings.TrimSpace(string(raw)) == "[[3]]"
 	})
 	f := h.require(t, ctx, jobA, h.write, "wp2-linux-stop", "WP2 Linux cancellation", 202)
+	t9CommitObserved := time.Now().UnixMicro()
 	wait(t, ctx, 12*time.Second, func() bool {
 		raw := sqlite(idA, "SELECT count(*) FROM journal_job_stops WHERE job_id=?", fmt.Sprint(jobA))
 		return strings.TrimSpace(string(raw)) == "[[1]]"
@@ -275,6 +278,8 @@ func TestExecutorStopRealLinux(t *testing.T) {
 		State, Reported, Outcome      string
 		Effect                        int
 		SealedUS, StopToObservationUS int64
+		T10AcceptedUS, T10DecidedUS   int64
+		RunnerTermMarkerUS            int64
 	}
 	if wp3 {
 		wait(t, ctx, 6*time.Second, func() bool {
@@ -322,7 +327,9 @@ func TestExecutorStopRealLinux(t *testing.T) {
 			}
 			if wp3 {
 				var raw, sha, decision string
-				must(t, db.QueryRowContext(ctx, "SELECT CAST(body AS CHAR),HEX(digest),decision FROM execution_safety_evidence WHERE evidence_id=?", a.EvidenceID).Scan(&raw, &sha, &decision))
+				must(t, db.QueryRowContext(ctx, `SELECT CAST(body AS CHAR),HEX(digest),decision,
+ TIMESTAMPDIFF(MICROSECOND,'1970-01-01',accepted_at),COALESCE(TIMESTAMPDIFF(MICROSECOND,'1970-01-01',decided_at),0)
+ FROM execution_safety_evidence WHERE evidence_id=?`, a.EvidenceID).Scan(&raw, &sha, &decision, &a.T10AcceptedUS, &a.T10DecidedUS))
 				if raw != string(body) || !strings.EqualFold(sha, row[2].(string)) || decision != "SAFE" {
 					t.Fatal(e.AttemptID, decision)
 				}
@@ -348,6 +355,12 @@ func TestExecutorStopRealLinux(t *testing.T) {
 						t.Fatal(a)
 					}
 					a.StopToObservationUS = e.Observation.ObservedUS - a.SealedUS
+					marker, err := os.Stat(filepath.Join(dir, "work-"+id, e.VolumeID, launch, "signals.txt"))
+					if err == nil {
+						a.RunnerTermMarkerUS = marker.ModTime().UnixMicro()
+					} else if !os.IsNotExist(err) {
+						t.Fatal(err)
+					}
 				}
 				// 独立 Linux 检查。证据以受管理组为界。
 				runDocker("exec", names[id], "python", "-c", "import os,sys; p=int(sys.argv[1]); ok=False\ntry: os.killpg(p,0)\nexcept ProcessLookupError: ok=True\nassert ok,p", fmt.Sprint(e.Observation.PID))
@@ -372,11 +385,11 @@ func TestExecutorStopRealLinux(t *testing.T) {
 	if len(effects) != 5 {
 		t.Fatal(effects)
 	}
-	evidence(t, dir, "wp2-linux-t9", map[string]any{"job_a": f, "job_b": jobB, "a_grants": aGrants, "b_grants": bGrants, "a_starts": len(effects), "a_reports": 5, "b_reports": len(planB.Items), "late_message": lateID, "held_launch": heldLaunch, "real_publisher": true})
+	evidence(t, dir, "wp2-linux-t9", map[string]any{"job_a": f, "job_b": jobB, "a_grants": aGrants, "b_grants": bGrants, "a_starts": len(effects), "a_reports": 5, "b_reports": len(planB.Items), "late_message": lateID, "held_launch": heldLaunch, "real_publisher": true, "commit_observed_us": t9CommitObserved})
 
 	var plannerJob int64
 	if wp3 {
-		c := newJob("planner-permanent", planB, 1)
+		c := newJob("planner-permanent", plannerPlan, 1)
 		plannerJob = c
 		add(c, 1)
 		dispatch(1)
@@ -384,10 +397,19 @@ func TestExecutorStopRealLinux(t *testing.T) {
 			var n int
 			return db.QueryRowContext(ctx, "SELECT count(*) FROM execution_units u JOIN execution_start_grants g ON g.attempt_id=u.current_attempt_id WHERE u.job_id=?", c).Scan(&n) == nil && n == 1
 		})
+		var plannerLaunch, plannerVolume string
+		must(t, db.QueryRowContext(ctx, `SELECT g.launch_id,r.volume_id FROM execution_units u
+ JOIN execution_start_grants g ON g.attempt_id=u.current_attempt_id JOIN execution_receipts r ON r.attempt_id=g.attempt_id
+ WHERE u.job_id=?`, c).Scan(&plannerLaunch, &plannerVolume))
+		wait(t, ctx, 5*time.Second, func() bool {
+			_, err := os.Stat(filepath.Join(dir, "work-"+idB, plannerVolume, plannerLaunch, "child.pid"))
+			return err == nil
+		})
 		claim, err := g.Claim(ctx, c, "fixture-planner", time.Minute)
 		must(t, err)
 		f, err := g.FailPermanently(ctx, c, "linux-t11", "required batch failed", &claim)
 		must(t, err)
+		t11CommitObserved := time.Now().UnixMicro()
 		wait(t, ctx, 8*time.Second, func() bool {
 			var state string
 			return db.QueryRowContext(ctx, "SELECT status FROM jobs WHERE id=?", c).Scan(&state) == nil && state == "FAILED"
@@ -404,8 +426,21 @@ func TestExecutorStopRealLinux(t *testing.T) {
 			var result [][]any
 			return json.Unmarshal([]byte(localPending), &result) == nil && len(result) == 1 && result[0][0] == "DONE" && result[0][1].(float64) > 0 && result[0][2] == nil && hold.withheld.Load() == 1
 		})
+		timing := sqlite(idB, `SELECT s.sealed_us,CAST(e.body AS TEXT) FROM journal_job_stops s JOIN journal_receipts j
+ ON json_extract(j.body,'$.manifest_id')=s.job_id LEFT JOIN journal_safety_evidence e USING(seq)
+ WHERE s.job_id=?`, fmt.Sprint(c))
+		marker, err := os.Stat(filepath.Join(dir, "work-"+idB, plannerVolume, plannerLaunch, "signals.txt"))
+		must(t, err)
+		var accepted, decided int64
+		must(t, db.QueryRowContext(ctx, `SELECT TIMESTAMPDIFF(MICROSECOND,'1970-01-01',e.accepted_at),
+ TIMESTAMPDIFF(MICROSECOND,'1970-01-01',e.decided_at)
+ FROM execution_units u JOIN execution_safety_evidence e ON e.attempt_id=u.current_attempt_id
+ WHERE u.job_id=? AND e.decision='SAFE'`, c).Scan(&accepted, &decided))
 		evidence(t, dir, "wp3-planner-and-ack-fault", map[string]any{"planner": f, "generated": 1, "missing_plan": total - 1,
-			"failed_batches": failed, "aborted_batches": aborted, "T10": proofs, "fault_attempt": faultAttempt, "local_before_sigkill": localPending,
+			"runner_term_marker_us": marker.ModTime().UnixMicro(), "t10_accepted_us": accepted, "t10_decided_us": decided,
+			"commit_observed_us": t11CommitObserved,
+			"local_timing_rows":  json.RawMessage(timing),
+			"failed_batches":     failed, "aborted_batches": aborted, "T10": proofs, "fault_attempt": faultAttempt, "local_before_sigkill": localPending,
 			"commit_response_withheld": hold.withheld.Load(), "center_replays_before_sigkill": hold.replayed.Load()})
 	}
 	orphanJob := newJob("orphan", orphan, 1)
@@ -441,10 +476,18 @@ func TestExecutorStopRealLinux(t *testing.T) {
 		var expired bool
 		return db.QueryRowContext(ctx, "SELECT lease_until<=UTC_TIMESTAMP(6) FROM executor_nodes WHERE id=?", idA).Scan(&expired) == nil && expired
 	})
+	var nextSafetyRetryUS int64
 	if wp3 {
 		sqlite(idA, "DROP TRIGGER wp3_reject_local_ack")
+		var next [][]int64
+		must(t, json.Unmarshal(sqlite(idA, `SELECT p.next_us FROM journal_safety_reporting p
+ JOIN journal_receipts j USING(seq) WHERE j.message_id=?`, fmt.Sprintf("execute-%d", faultAttempt)), &next))
+		if len(next) != 1 || len(next[0]) != 1 {
+			t.Fatal(next)
+		}
+		nextSafetyRetryUS = next[0][0]
 	}
-	runDocker("exec", "-d", names[idA], "/bin/sh", "-ec", "echo $$ > /evidence/$TASKMESH_EXECUTOR_ID.pid; exec /tmp/executor")
+	runDocker("exec", "-d", names[idA], "/bin/sh", "-ec", "echo $$ > /evidence/$TASKMESH_EXECUTOR_ID.pid; exec /tmp/executor >> /evidence/wp2-stop-a-restart.log 2>&1")
 	wait(t, ctx, 14*time.Second, func() bool {
 		var next int64
 		if db.QueryRowContext(ctx, "SELECT session_epoch FROM executor_nodes WHERE id=?", idA).Scan(&next) != nil || next != oldEpoch+1 {
@@ -454,7 +497,9 @@ func TestExecutorStopRealLinux(t *testing.T) {
 		return strings.TrimSpace(string(out)) == "[[\"UNCERTAIN\", \"OBSERVE_ONLY\"]]"
 	})
 	if wp3 {
-		wait(t, ctx, 12*time.Second, func() bool {
+		// 前一进程的重试退避保存在 Journal，由换代后的进程沿用。
+		retryBudget := max(12*time.Second, time.Until(time.UnixMicro(nextSafetyRetryUS))+5*time.Second)
+		wait(t, ctx, retryBudget, func() bool {
 			return strings.TrimSpace(string(sqlite(idA, "SELECT decision FROM journal_receipts j JOIN journal_safety_reporting p USING(seq) WHERE j.message_id=? AND p.acknowledged_us IS NOT NULL", fmt.Sprintf("execute-%d", faultAttempt)))) == "[[\"SAFE\"]]"
 		})
 		var state string
@@ -462,7 +507,7 @@ func TestExecutorStopRealLinux(t *testing.T) {
 		if state != "CANCELLING" || hold.replayed.Load() < 1 {
 			t.Fatal(state, hold.replayed.Load())
 		}
-		evidence(t, dir, "wp3-t10-ack-takeover", map[string]any{"ack_after_epoch_change": true, "t10_response_suppressed": hold.withheld.Load(), "t10_replays": hold.replayed.Load(), "fault_attempt": faultAttempt, "orphan_job_state": state})
+		evidence(t, dir, "wp3-t10-ack-takeover", map[string]any{"ack_after_epoch_change": true, "t10_response_suppressed": hold.withheld.Load(), "t10_replays": hold.replayed.Load(), "fault_attempt": faultAttempt, "orphan_job_state": state, "next_retry_us": nextSafetyRetryUS})
 	}
 	noEvidence := sqlite(idA, "SELECT count(*) FROM journal_safety_evidence WHERE json_extract(cast(body as text),'$.launch_id')=?", oldLaunch)
 	if string(bytes.TrimSpace(noEvidence)) != "[[0]]" || reportCount(orphanJob) != 0 {

@@ -38,7 +38,7 @@ func (s *Service) ReportExecution(ctx context.Context, r *pb.ReportExecutionRequ
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
-	return transact(ctx, s.commandGate, func(ctx context.Context, tx *sql.Tx) (*pb.ReportExecutionReceipt, error) {
+	return transact(ctx, s.resultGate, func(ctx context.Context, tx *sql.Tx) (*pb.ReportExecutionReceipt, error) {
 		return settleReport(ctx, tx, i, x, digest[:], conclusion)
 	}, s.db, s.gate)
 }

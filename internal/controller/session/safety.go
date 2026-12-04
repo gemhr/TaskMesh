@@ -26,7 +26,7 @@ func (s *Service) ReportStopEvidence(ctx context.Context, r *pb.StopEvidenceRequ
 	if e.ExecutorID != i.ExecutorId || e.VolumeID != i.VolumeId || e.OriginalEpoch > i.SessionEpoch {
 		return nil, status.Error(codes.PermissionDenied, "invalid evidence submitter")
 	}
-	return transact(ctx, s.commandGate, func(ctx context.Context, tx *sql.Tx) (*pb.StopEvidenceReceipt, error) {
+	return transact(ctx, s.safetyGate, func(ctx context.Context, tx *sql.Tx) (*pb.StopEvidenceReceipt, error) {
 		return settleSafety(ctx, tx, i, r, e)
 	}, s.db, s.gate)
 }
