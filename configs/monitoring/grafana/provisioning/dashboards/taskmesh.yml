@@ -1,0 +1,7 @@
+apiVersion: 1
+providers:
+  - name: TaskMesh
+    folder: TaskMesh
+    type: file
+    options:
+      path: /var/lib/taskmesh-dashboards

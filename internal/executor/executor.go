@@ -9,6 +9,7 @@ import (
 
 	"github.com/gemhr/TaskMesh/internal/config"
 	"github.com/gemhr/TaskMesh/internal/platform/journal"
+	"github.com/gemhr/TaskMesh/internal/platform/observability"
 )
 
 func Run(ctx context.Context, _ config.Config, log *slog.Logger) error {
@@ -27,6 +28,11 @@ func Run(ctx context.Context, _ config.Config, log *slog.Logger) error {
 		return err
 	}
 	defer db.Close()
+	m := observability.From(ctx)
+	m.Event("execution_cancel", "budget_exhausted", 0)
+	m.Set("runners", 0)
+	m.Set("executor_slots_used", 0)
+	defer m.Sample(ctx, "journal", journal.MonitoringKeys(), 15*time.Second, 150*time.Millisecond, db.MonitoringSnapshot)()
 	mode, synchronous, err := db.Settings(initCtx)
 	if err != nil {
 		return err

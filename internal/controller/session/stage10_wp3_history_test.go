@@ -3,7 +3,9 @@ package session
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
+	"os"
 	"sync"
 	"testing"
 	"time"
@@ -106,6 +108,20 @@ func TestStage10HistoryPressure(t *testing.T) {
 		len(page.PriorityIntents) != 1 || page.PriorityIntents[0].AttemptId != priority {
 		t.Fatal(page)
 	}
+	if os.Getenv("TASKMESH_STAGE11_HISTORY_PROBE") == "1" {
+		var oldWindow, oldProjection, optimized, jsonPlan string
+		must(t, db.QueryRowContext(ctx, `EXPLAIN ANALYZE SELECT id FROM execution_attempts
+ WHERE executor_id=? AND id>? AND id<=? ORDER BY id LIMIT ?`, r.ExecutorId, 0, priority, 101).Scan(&oldWindow))
+		must(t, db.QueryRowContext(ctx, `EXPLAIN ANALYZE WITH targets AS (
+ SELECT id,execution_unit_id,executor_id,executor_session_epoch FROM execution_attempts
+ WHERE executor_id=? AND id>? AND id<=? ORDER BY id LIMIT ?)`+controlIntentProjection, r.ExecutorId, 0, page.NextAfterAttemptId, 100).Scan(&oldProjection))
+		must(t, db.QueryRowContext(ctx, "EXPLAIN ANALYZE "+boundedControlPageSQL, r.ExecutorId, 0, priority, 101).Scan(&optimized))
+		must(t, db.QueryRowContext(ctx, "EXPLAIN FORMAT=JSON "+boundedControlPageSQL, r.ExecutorId, 0, priority, 101).Scan(&jsonPlan))
+		evidence(t, dir, "history-control-plans", map[string]any{
+			"original_window": oldWindow, "original_projection": oldProjection, "combined": optimized, "combined_json": json.RawMessage(jsonPlan),
+		})
+	}
+
 	seen := map[int64]bool{}
 	for _, v := range page.Intents {
 		seen[v.AttemptId] = true

@@ -1,0 +1,5 @@
+[
+  {"targets":["api:9100"],"labels":{"component":"api"}},
+  {"targets":["controller:9100"],"labels":{"component":"controller"}},
+  {"targets":["executor:9100"],"labels":{"component":"executor"}}
+]

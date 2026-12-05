@@ -145,11 +145,18 @@ func TestResultRealSettlement(t *testing.T) {
 	}
 	var wg sync.WaitGroup
 	var replays atomic.Int32
+	var replayCalls fleetSamples
 	for range 4 {
 		wg.Go(func() {
-			p, err := conn.ReportExecution(ctx, first)
-			if err == nil && p.Replayed {
-				replays.Add(1)
+			err := mixedTry(ctx, &replayCalls, func(call context.Context) error {
+				p, err := conn.ReportExecution(call, first)
+				if err == nil && p.Replayed {
+					replays.Add(1)
+				}
+				return err
+			})
+			if err != nil {
+				t.Error(err)
 			}
 		})
 	}

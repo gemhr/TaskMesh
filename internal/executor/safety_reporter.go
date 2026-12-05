@@ -10,6 +10,7 @@ import (
 
 	pb "github.com/gemhr/TaskMesh/gen/taskmesh/control/v1"
 	"github.com/gemhr/TaskMesh/internal/platform/journal"
+	"github.com/gemhr/TaskMesh/internal/platform/observability"
 	"github.com/gemhr/TaskMesh/internal/platform/result"
 )
 
@@ -63,6 +64,11 @@ func (c *CommandControl) reportSafetyOne(ctx context.Context, x journal.ReportCa
 				} else {
 					stats.accepted.Add(1)
 					if reply.Replayed {
+						observability.From(ctx).Event("reporter_t10", "center_replayed", 1)
+					} else {
+						observability.From(ctx).Event("reporter_t10", "center_accepted", 1)
+					}
+					if reply.Replayed {
 						stats.replays.Add(1)
 					}
 					local, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
@@ -72,6 +78,7 @@ func (c *CommandControl) reportSafetyOne(ctx context.Context, x journal.ReportCa
 					stats.confirmMicros.Add(time.Since(start).Microseconds())
 					if err == nil {
 						stats.confirmed.Add(1)
+						observability.From(ctx).Event("reporter_t10", "journal_confirmed", 1)
 						return
 					}
 				}
@@ -80,5 +87,5 @@ func (c *CommandControl) reportSafetyOne(ctx context.Context, x journal.ReportCa
 			err = errors.Join(journal.ErrStopConflict, err)
 		}
 	}
-	handleReportFailure(ctx, x, err, stats, log, lost, c.journal.DeferSafetyEvidence)
+	handleReportFailure(ctx, x, err, stats, log, lost, c.journal.DeferSafetyEvidence, "reporter_t10")
 }

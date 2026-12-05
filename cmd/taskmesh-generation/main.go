@@ -10,12 +10,14 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"log/slog"
 	"os"
 	"runtime"
 	"time"
 
 	"github.com/gemhr/TaskMesh/internal/controller/generation"
 	"github.com/gemhr/TaskMesh/internal/platform/mysql"
+	"github.com/gemhr/TaskMesh/internal/platform/observability"
 )
 
 func main() {
@@ -46,6 +48,8 @@ func run(n, batch int, key, mode string, workers, queue, pool, controlPool int, 
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 	defer cancel()
+	ctx, closeMetrics := observability.Configure(ctx, slog.Default())
+	defer closeMetrics()
 	cfg, err := mysql.FromEnv()
 	if err != nil {
 		return err
@@ -66,6 +70,7 @@ func run(n, batch int, key, mode string, workers, queue, pool, controlPool int, 
 		return err
 	}
 	defer db.Close()
+	defer observability.From(ctx).TrackPool("generation", db)()
 	var version, isolation, charset, sqlMode string
 	var flush, syncBin, bin, packet, connectionID int
 	if err = db.QueryRowContext(ctx, `SELECT VERSION(),@@session.transaction_isolation,
@@ -102,6 +107,7 @@ func run(n, batch int, key, mode string, workers, queue, pool, controlPool int, 
 			return err
 		}
 		defer control.Close()
+		defer observability.From(ctx).TrackPool("generation_control", control)()
 	}
 	beforePool, beforeControl := db.Stats(), control.Stats()
 	var memoryBefore, memoryAfter runtime.MemStats

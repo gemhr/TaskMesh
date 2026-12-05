@@ -12,7 +12,7 @@ import (
 const schedulerEnvironment = `-- name: SchedulerEnvironment :one
 SELECT e.id,e.resource_type,e.capability,e.current_ordinal,e.status FROM environment_runs e FORCE INDEX(environment_due)
 JOIN job_batches b ON b.job_id=e.job_id AND b.batch_no=e.batch_no
-WHERE e.status IN ('PLANNED','HANDOFF') AND e.job_id=? AND e.next_schedule_at<=TIMESTAMPADD(MICROSECOND, MICROSECOND(CURRENT_TIMESTAMP(6)), UTC_TIMESTAMP()) AND b.status='DONE'
+WHERE e.status='HANDOFF' AND e.job_id=? AND e.next_schedule_at<=TIMESTAMPADD(MICROSECOND, MICROSECOND(CURRENT_TIMESTAMP(6)), UTC_TIMESTAMP()) AND b.status='DONE'
 ORDER BY e.next_schedule_at,e.id LIMIT 1
 `
 
@@ -40,7 +40,7 @@ func (q *Queries) SchedulerEnvironment(ctx context.Context, jobID int64) (Schedu
 const schedulerJobs = `-- name: SchedulerJobs :many
 SELECT DISTINCT e.job_id FROM environment_runs e FORCE INDEX(environment_due)
 JOIN jobs j ON j.id=e.job_id
-WHERE e.status IN ('PLANNED','HANDOFF') AND e.job_id>? AND j.stop_reason IS NULL
+WHERE e.status='HANDOFF' AND e.job_id>? AND j.stop_reason IS NULL
  AND j.status IN ('GENERATING','ACTIVE')
  AND e.next_schedule_at<=TIMESTAMPADD(MICROSECOND, MICROSECOND(CURRENT_TIMESTAMP(6)), UTC_TIMESTAMP())
 ORDER BY e.job_id LIMIT 16

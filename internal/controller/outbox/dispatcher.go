@@ -13,6 +13,7 @@ import (
 
 	"github.com/gemhr/TaskMesh/internal/controller/generation"
 	"github.com/gemhr/TaskMesh/internal/platform/broker"
+	"github.com/gemhr/TaskMesh/internal/platform/observability"
 )
 
 type DispatchStore interface {
@@ -275,7 +276,15 @@ func (d *Dispatcher) claimLoop(ctx context.Context, stop context.CancelFunc, r *
 		// 完成信号必须先于候选扫描。扫描期间可能仍有最后一批刚提交。
 		finishBeforeScan := d.cfg.StopWhenIdle && inputFinished(d.cfg.InputDone)
 		start := time.Now()
+		m := observability.From(ctx)
+		finish := m.Start("outbox_claim")
 		claims, stats, err := d.store.ClaimBatch(ctx, d.cfg.Owner, n, d.cfg.Lease)
+		if err == nil {
+			finish("ok")
+			m.Event("outbox_messages_claimed", "committed", len(claims))
+		} else {
+			finish("error")
+		}
 		r.mu.Lock()
 		addStats(&r.stats.Claim, stats)
 		r.stats.ClaimTime += time.Since(start)
@@ -456,6 +465,7 @@ func (d *Dispatcher) collectLoop(ctx context.Context, r *dispatchRun, in <-chan 
 		case <-ctx.Done():
 			o.Reason = "shutdown_receipt_deadline"
 		}
+		observability.From(ctx).Event("publisher_confirm", string(o.Outcome), 1)
 		pending.cancel()
 		r.move(awaiting, readyToSettle, 1)
 		out <- readyObservation{item: item, observation: o, latency: latency}
@@ -556,6 +566,8 @@ func (d *Dispatcher) settle(ctx context.Context, stop context.CancelFunc, r *dis
 			}
 		}
 	}
+	m := observability.From(ctx)
+	published, deferred, handoffs := 0, 0, 0
 	r.mu.Lock()
 	r.stats.SettlementTime += time.Since(start)
 	r.stats.SettlementSizes[len(batch)]++
@@ -574,9 +586,11 @@ func (d *Dispatcher) settle(ctx context.Context, stop context.CancelFunc, r *dis
 		case Updated:
 			if o.Outcome == ObservedRouted {
 				r.stats.Published++
+				published++
 				observe(r.completion[:], time.Since(v.item.claimedAt))
 			} else {
 				r.stats.Deferred++
+				deferred++
 			}
 		case OwnershipLost:
 			r.stats.OwnershipLost++
@@ -587,12 +601,16 @@ func (d *Dispatcher) settle(ctx context.Context, stop context.CancelFunc, r *dis
 		}
 		if !res.Persisted {
 			r.stats.HandedOff++
+			handoffs++
 			r.stats.Handoffs = append(r.stats.Handoffs, o)
 			slog.Warn("Outbox 回写移交恢复", "message_id", o.MessageID, "owner", o.Owner, "generation", o.Generation, "outcome", o.Outcome, "reason", o.Reason)
 			stop()
 		}
 	}
 	r.mu.Unlock()
+	m.Event("outbox_settlement", "published", published)
+	m.Event("outbox_settlement", "retry_scheduled", deferred)
+	m.Event("outbox_settlement", "unresolved", handoffs)
 	r.move(settling, released, len(batch))
 }
 

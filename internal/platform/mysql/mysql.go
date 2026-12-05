@@ -52,6 +52,19 @@ func FromEnv() (Config, error) {
 }
 
 func Open(ctx context.Context, cfg Config) (*sql.DB, error) {
+	db, err := Pool(cfg)
+	if err != nil {
+		return nil, err
+	}
+	if err = Ping(ctx, db, cfg.Timeout); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("ping MySQL: %w", err)
+	}
+	return db, nil
+}
+
+// Pool configures a lazy pool for optional components.
+func Pool(cfg Config) (*sql.DB, error) {
 	dsn := driver.NewConfig()
 	dsn.Net, dsn.Addr = "tcp", cfg.Addr
 	dsn.User, dsn.Passwd, dsn.DBName = cfg.User, cfg.Password, cfg.Database
@@ -70,10 +83,6 @@ func Open(ctx context.Context, cfg Config) (*sql.DB, error) {
 	db.SetMaxOpenConns(cfg.MaxOpen)
 	db.SetMaxIdleConns(cfg.MaxIdle)
 	db.SetConnMaxLifetime(cfg.Lifetime)
-	if err := Ping(ctx, db, cfg.Timeout); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("ping MySQL: %w", err)
-	}
 	return db, nil
 }
 

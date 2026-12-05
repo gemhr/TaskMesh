@@ -1,0 +1,149 @@
+rule_files: [alerts.yml]
+evaluation_interval: 15s
+tests:
+  - interval: 15s
+    input_series:
+      - series: "up{job=\"taskmesh\",component=\"controller\",instance=\"controller:9100\"}"
+        values: "0+0x24 1+0x35"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: TaskMeshControllerDown
+        exp_alerts:
+          - exp_labels: {"job": "taskmesh", "component": "controller", "instance": "controller:9100", "severity": "critical"}
+            exp_annotations: {"summary": "Controller 指标不可达", "action": "核查控制进程、监听地址和目标网络"}
+      - eval_time: 13m
+        alertname: TaskMeshControllerDown
+        exp_alerts: []
+  - interval: 15s
+    input_series:
+      - series: "taskmesh_requests_total{transport=\"grpc_server\",operation=\"Heartbeat\",outcome=\"ok\"}"
+        values: "0+15x24 0+15x35"
+      - series: "taskmesh_requests_total{transport=\"grpc_server\",operation=\"Heartbeat\",outcome=\"admission_rejected\"}"
+        values: "0+5x24 0+0x35"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: TaskMeshHeartbeatAbnormal
+        exp_alerts:
+          - exp_labels: {"severity": "warning"}
+            exp_annotations: {"summary": "心跳异常比例持续超过 5%", "action": "区分租约准入、数据库异常和 Session 失效"}
+      - eval_time: 13m
+        alertname: TaskMeshHeartbeatAbnormal
+        exp_alerts: []
+  - interval: 15s
+    input_series:
+      - series: "taskmesh_events_total{operation=\"execution_cancel\",outcome=\"budget_exhausted\"}"
+        values: "0+1x24 0+0x35"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: TaskMeshLeaseBudgetExhausted
+        exp_alerts:
+          - exp_labels: {"severity": "critical"}
+            exp_annotations: {"summary": "执行器已耗尽本地续期安全预算", "action": "检查续期回执、停止证据及资源状态"}
+      - eval_time: 13m
+        alertname: TaskMeshLeaseBudgetExhausted
+        exp_alerts: []
+  - interval: 15s
+    input_series:
+      - series: "taskmesh_requests_total{transport=\"grpc_server\",operation=\"GetExecutionControl\",outcome=\"ok\"}"
+        values: "0+15x24 0+15x35"
+      - series: "taskmesh_requests_total{transport=\"grpc_server\",operation=\"GetExecutionControl\",outcome=\"admission_rejected\"}"
+        values: "0+5x24 0+0x35"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: TaskMeshControlRejected
+        exp_alerts:
+          - exp_labels: {"severity": "warning"}
+            exp_annotations: {"summary": "控制读取持续高拒绝", "action": "检查控制准入、连接周转和控制历史深度"}
+      - eval_time: 13m
+        alertname: TaskMeshControlRejected
+        exp_alerts: []
+  - interval: 15s
+    input_series:
+      - series: "taskmesh_sample_value{kind=\"outbox_unsettled\",source=\"mysql\",instance=\"controller:9100\"}"
+        values: "20+0x24 0+0x35"
+      - series: "taskmesh_sample_fresh{source=\"mysql\",instance=\"controller:9100\"}"
+        values: "1+0x60"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: TaskMeshOutboxBacklog
+        exp_alerts:
+          - exp_labels: {"source": "mysql", "kind": "outbox_unsettled", "instance": "controller:9100", "severity": "warning"}
+            exp_annotations: {"summary": "Outbox 存在持续未结算投递", "action": "检查发布 Confirm、Broker 连接和最早可投递期限"}
+      - eval_time: 13m
+        alertname: TaskMeshOutboxBacklog
+        exp_alerts: []
+  - interval: 15s
+    input_series:
+      - series: "taskmesh_sample_value{kind=\"t8_backlog\",source=\"journal\",instance=\"executor:9100\"}"
+        values: "10+0x24 0+0x35"
+      - series: "taskmesh_sample_value{kind=\"t10_backlog\",source=\"journal\",instance=\"executor:9100\"}"
+        values: "3+0x24 0+0x35"
+      - series: "taskmesh_sample_fresh{source=\"journal\",instance=\"executor:9100\"}"
+        values: "1+0x60"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: TaskMeshReporterBacklog
+        exp_alerts:
+          - exp_labels: {"source": "journal", "kind": "t8_backlog", "instance": "executor:9100", "severity": "warning"}
+            exp_annotations: {"summary": "持久上报积压持续存在", "action": "检查 T8/T10 RPC 和本地 Journal 确认"}
+          - exp_labels: {"source": "journal", "kind": "t10_backlog", "instance": "executor:9100", "severity": "warning"}
+            exp_annotations: {"summary": "持久上报积压持续存在", "action": "检查 T8/T10 RPC 和本地 Journal 确认"}
+      - eval_time: 13m
+        alertname: TaskMeshReporterBacklog
+        exp_alerts: []
+  - interval: 15s
+    input_series:
+      - series: "taskmesh_sample_value{kind=\"resource_quarantined\",source=\"mysql\",instance=\"controller:9100\"}"
+        values: "0+1x24 24+0x35"
+      - series: "taskmesh_sample_fresh{source=\"mysql\",instance=\"controller:9100\"}"
+        values: "1+0x60"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: TaskMeshQuarantineGrowth
+        exp_alerts:
+          - exp_labels: {"source": "mysql", "kind": "resource_quarantined", "severity": "warning"}
+            exp_annotations: {"summary": "资源隔离水位增长", "action": "由运维检查安全事实，保留隔离"}
+      - eval_time: 13m
+        alertname: TaskMeshQuarantineGrowth
+        exp_alerts: []
+  - interval: 15s
+    input_series:
+      - series: "taskmesh_db_pool_wait_seconds_total{pool=\"controller_main\",instance=\"controller:9100\"}"
+        values: "0+10x24 0+0x35"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: TaskMeshPoolWait
+        exp_alerts:
+          - exp_labels: {"pool": "controller_main", "instance": "controller:9100", "severity": "warning"}
+            exp_annotations: {"summary": "连接池累计等待超过每秒 0.25 秒", "action": "对照池占用、连接周转和 SQL 尾延迟"}
+      - eval_time: 13m
+        alertname: TaskMeshPoolWait
+        exp_alerts: []
+  - interval: 15s
+    input_series:
+      - series: "taskmesh_sample_value{kind=\"resource_quarantined_overdue_seconds\",source=\"mysql\",instance=\"controller:9100\"}"
+        values: "330+0x24 0+0x35"
+      - series: "taskmesh_sample_fresh{source=\"mysql\",instance=\"controller:9100\"}"
+        values: "1+0x60"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: TaskMeshSafetyRecoveryStale
+        exp_alerts:
+          - exp_labels: {"source": "mysql", "kind": "resource_quarantined_overdue_seconds", "instance": "controller:9100", "severity": "warning"}
+            exp_annotations: {"summary": "隔离资源最早租约截止已超过 5 分钟", "action": "核对安全恢复和设备证据，告警本身无处置权限"}
+      - eval_time: 13m
+        alertname: TaskMeshSafetyRecoveryStale
+        exp_alerts: []
+  - interval: 15s
+    input_series:
+      - series: "go_goroutines{instance=\"controller:9100\"}"
+        values: "201+5x24 100+0x35"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: TaskMeshGoroutineGrowth
+        exp_alerts:
+          - exp_labels: {"instance": "controller:9100", "severity": "warning"}
+            exp_annotations: {"summary": "Goroutine 持续增长候选", "action": "对照负载、堆和组件实例，必要时采集短窗口剖析"}
+      - eval_time: 13m
+        alertname: TaskMeshGoroutineGrowth
+        exp_alerts: []

@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/gemhr/TaskMesh/internal/platform/observability"
 	"github.com/gemhr/TaskMesh/internal/platform/result"
 )
 
@@ -51,7 +52,13 @@ func (s *Service) RunResourceSettlement(ctx context.Context, log *slog.Logger) {
 		}
 		for _, x := range page {
 			call, cancel := context.WithTimeout(ctx, 650*time.Millisecond)
+			measure := observability.From(ctx).Start("safety_recovery_check")
 			err = s.settleControlledResource(call, x[1], x[2], x[0])
+			if err == nil {
+				measure("ok")
+			} else {
+				measure("error")
+			}
 			cancel()
 			if err != nil && ctx.Err() == nil {
 				log.Warn("resource_settlement_retry", "resource_id", x[0], "error", err)
@@ -213,7 +220,8 @@ func (s *Service) settleControlledResource(ctx context.Context, job, env, id int
 			}
 		}
 	}
-	if healthy && !stopped && !stopSuffix && ordinal+1 < count && next == "COMPLETED" {
+	handoff := healthy && !stopped && !stopSuffix && ordinal+1 < count && next == "COMPLETED"
+	if handoff {
 		if _, err = tx.ExecContext(ctx, `INSERT INTO version_gate_decisions(environment_run_id,predecessor_ordinal,attempt_id,decision,reason,decided_at)
  VALUES(?,?,?,'CONTINUE','PREDECESSOR_SAFE',UTC_TIMESTAMP(6))`, env, ordinal, attempt.Int64); err != nil {
 			return err
@@ -223,7 +231,8 @@ func (s *Service) settleControlledResource(ctx context.Context, job, env, id int
 			return err
 		}
 	}
-	if healthy && (stopped || stopSuffix || ordinal == count-1) {
+	release := healthy && (stopped || stopSuffix || ordinal == count-1)
+	if release {
 		if err = changed(tx.ExecContext(ctx, `UPDATE environment_resources SET state='AVAILABLE',environment_run_id=NULL,lease_until=NULL
  WHERE id=? AND environment_run_id=? AND fencing_token=?`, id, env, token)); err != nil {
 			return err
@@ -237,5 +246,18 @@ func (s *Service) settleControlledResource(ctx context.Context, job, env, id int
 			return err
 		}
 	}
-	return tx.Commit()
+	err = tx.Commit()
+	if err == nil {
+		m := observability.From(ctx)
+		if !settled {
+			m.Event("resource_settlement", "committed", 1)
+		}
+		if handoff {
+			m.Event("resource_handoff", "committed", 1)
+		}
+		if release {
+			m.Event("resource_release", "committed", 1)
+		}
+	}
+	return err
 }

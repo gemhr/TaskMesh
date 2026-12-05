@@ -13,6 +13,8 @@ import (
 	driver "github.com/go-sql-driver/mysql"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+
+	"github.com/gemhr/TaskMesh/internal/platform/observability"
 )
 
 var nodePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
@@ -48,6 +50,19 @@ func NewWithLeasePool(db, leaseDB *sql.DB) *Service {
 		safetyGate: make(chan struct{}, 2), registerGate: make(chan struct{}, 8),
 		resourceLeaseSeconds: 900,
 	}
+}
+
+func (s *Service) TrackAdmission(m *observability.Metrics) {
+	m.TrackGate("global", s.gate)
+	m.TrackGate("heartbeat_execution", s.heartbeatGate)
+	m.TrackGate("heartbeat_wait", s.heartbeatWait)
+	m.TrackGate("renew_execution", s.renewalGate)
+	m.TrackGate("renew_wait", s.renewalWait)
+	m.TrackGate("register_execution", s.registerGate)
+	m.TrackGate("control_execution", s.controlGate)
+	m.TrackGate("command_execution", s.commandGate)
+	m.TrackGate("t8_execution", s.resultGate)
+	m.TrackGate("t10_execution", s.safetyGate)
 }
 
 func (s *Service) RegisterExecutor(ctx context.Context, r *pb.RegisterExecutorRequest) (*pb.ExecutorSession, error) {
@@ -227,8 +242,11 @@ func acquireLeaseSlot(ctx context.Context, active, queued chan struct{}) (func()
 		return release, nil
 	default:
 	}
+	operation := observability.Operation(ctx)
+	measure := observability.From(ctx).Start("lease_admission_" + operation)
 	waitDone, err := acquireSlots(ctx, queued)
 	if err != nil {
+		measure(observability.RPCOutcome(err))
 		return nil, err
 	}
 	defer waitDone()
@@ -236,10 +254,13 @@ func acquireLeaseSlot(ctx context.Context, active, queued chan struct{}) (func()
 	defer timer.Stop()
 	select {
 	case active <- struct{}{}:
+		measure("ok")
 		return release, nil
 	case <-ctx.Done():
+		measure("cancelled")
 		return nil, status.FromContextError(ctx.Err()).Err()
 	case <-timer.C:
+		measure("wait_timeout")
 		return nil, status.Error(codes.ResourceExhausted, "executor lease admission timed out")
 	}
 }
@@ -248,6 +269,7 @@ func transact[T any](ctx context.Context, gate chan struct{}, f func(context.Con
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	release, err := acquireSlots(ctx, append([]chan struct{}{gate}, shared...)...)
+	observability.From(ctx).Event("admission_"+observability.Operation(ctx), observability.RPCOutcome(err), 1)
 	if err != nil {
 		return nil, err
 	}

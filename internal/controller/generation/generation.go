@@ -13,6 +13,8 @@ import (
 	"time"
 
 	driver "github.com/go-sql-driver/mysql"
+
+	"github.com/gemhr/TaskMesh/internal/platform/observability"
 )
 
 var (
@@ -70,8 +72,21 @@ func snapshot(plan Plan) ([]byte, string, error) {
 	return body, hex.EncodeToString(sum[:]), nil
 }
 
+func Validate(plan Plan) error {
+	_, _, err := snapshot(plan)
+	return err
+}
+
 // Accept 执行 T1。幂等键仅在认证调用方（由入口提供）的范围内有效。
-func (s *Service) Accept(ctx context.Context, scope, key string, plan Plan) (int64, error) {
+func (s *Service) Accept(ctx context.Context, scope, key string, plan Plan) (id int64, outcomeErr error) {
+	outcome := "error"
+	observe := observability.From(ctx).Start("job_accept")
+	defer func() {
+		if outcomeErr != nil {
+			outcome = "error"
+		}
+		observe(outcome)
+	}()
 	if len(scope) == 0 || len(scope) > 128 || len(key) == 0 || len(key) > 128 {
 		return 0, errors.New("无效的请求作用域或幂等键")
 	}
@@ -81,6 +96,7 @@ func (s *Service) Accept(ctx context.Context, scope, key string, plan Plan) (int
 	}
 	result, err := s.db.ExecContext(ctx, "INSERT INTO jobs (caller_scope,request_key,request_digest) VALUES (?,?,?)", scope, key, digest)
 	if err == nil {
+		outcome = "created"
 		return result.LastInsertId()
 	}
 	var mysqlErr *driver.MySQLError
@@ -90,7 +106,6 @@ func (s *Service) Accept(ctx context.Context, scope, key string, plan Plan) (int
 		}
 		return 0, errors.Join(ErrCommitUnknown, err)
 	}
-	var id int64
 	var existing string
 	if err := s.db.QueryRowContext(ctx, "SELECT id,request_digest FROM jobs WHERE caller_scope=? AND request_key=?", scope, key).Scan(&id, &existing); err != nil {
 		return 0, err
@@ -98,6 +113,7 @@ func (s *Service) Accept(ctx context.Context, scope, key string, plan Plan) (int
 	if existing != digest {
 		return 0, ErrConflict
 	}
+	outcome = "replayed"
 	return id, nil
 }
 
@@ -263,7 +279,23 @@ func (s *Service) MeasureGenerate(ctx context.Context, claim Claim) (BatchMeasur
 	return measurement, err
 }
 
-func (s *Service) generate(ctx context.Context, claim Claim, beforeCommit func() error, measurement *BatchMeasurement) error {
+func (s *Service) generate(ctx context.Context, claim Claim, beforeCommit func() error, measurement *BatchMeasurement) (outcomeErr error) {
+	metric := observability.From(ctx)
+	observe := metric.Start("generation_batch")
+	var generated int
+	defer func() {
+		if outcomeErr != nil {
+			observe("error")
+			return
+		}
+		if generated > 0 {
+			metric.Event("generation_units", "committed", generated)
+			observe("committed")
+		} else {
+			observe("noop")
+		}
+	}()
+
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -329,7 +361,11 @@ func (s *Service) generate(ctx context.Context, claim Claim, beforeCommit func()
 		return errors.Join(errPermanentPlan, errors.New("批次超出快照范围"))
 	}
 	if node == "" {
-		return generateVersions(ctx, tx, claim, start, end, beforeCommit)
+		err = generateVersions(ctx, tx, claim, start, end, beforeCommit)
+		if err == nil {
+			generated = end - start
+		}
+		return err
 	}
 	var epoch int64
 	err = tx.QueryRowContext(ctx, `SELECT session_epoch FROM executor_nodes WHERE id=? AND capabilities='INDEPENDENT'
@@ -371,7 +407,11 @@ func (s *Service) generate(ctx context.Context, claim Claim, beforeCommit func()
 			return err
 		}
 	}
-	return commit(tx)
+	err = commit(tx)
+	if err == nil {
+		generated = end - start
+	}
+	return err
 }
 
 type Progress string

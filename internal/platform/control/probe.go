@@ -11,6 +11,8 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/protobuf/types/known/emptypb"
+
+	"github.com/gemhr/TaskMesh/internal/platform/observability"
 )
 
 const Service = "taskmesh-controller"
@@ -28,7 +30,11 @@ func Serve(ctx context.Context, address string, timeout time.Duration, started f
 	if err != nil {
 		return fmt.Errorf("listen for gRPC: %w", err)
 	}
-	server := grpc.NewServer(grpc.MaxConcurrentStreams(64))
+	options := []grpc.ServerOption{grpc.MaxConcurrentStreams(64)}
+	if m := observability.From(ctx); m != nil {
+		options = append(options, grpc.UnaryInterceptor(m.Unary))
+	}
+	server := grpc.NewServer(options...)
 	controlv1.RegisterProbeServer(server, identity{})
 	for _, fn := range register {
 		fn(server)

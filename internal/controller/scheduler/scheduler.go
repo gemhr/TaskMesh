@@ -14,6 +14,7 @@ import (
 
 	"github.com/gemhr/TaskMesh/internal/controller/generation"
 	"github.com/gemhr/TaskMesh/internal/platform/mysql/mysqlquery"
+	"github.com/gemhr/TaskMesh/internal/platform/observability"
 	driver "github.com/go-sql-driver/mysql"
 )
 
@@ -96,8 +97,21 @@ func (s *Service) allocate(ctx context.Context, c Candidate) (Binding, error) {
 	}
 	var state, resourceType, capability string
 	var ordinal, batch int
-	err = tx.QueryRowContext(ctx, `SELECT status,current_ordinal,batch_no,resource_type,capability
- FROM environment_runs WHERE id=? AND job_id=? FOR UPDATE`, c.Environment, c.Job).Scan(&state, &ordinal, &batch, &resourceType, &capability)
+	var dueMicros int64
+	var waitMicros sql.NullInt64
+	var source string
+	var base int
+	var due, allowed bool
+	metric := observability.From(ctx)
+	projection := `SELECT status,current_ordinal,batch_no,resource_type,capability, next_schedule_at<=UTC_TIMESTAMP(6),
+ COALESCE(JSON_CONTAINS(candidate_resource_ids,CAST(? AS JSON)),TRUE)`
+	values := []any{&state, &ordinal, &batch, &resourceType, &capability, &due, &allowed}
+	if metric != nil {
+		projection += `,GREATEST(0,TIMESTAMPDIFF(MICROSECOND,next_schedule_at,UTC_TIMESTAMP(6))),
+ source,COALESCE(base_priority,1)`
+		values = append(values, &dueMicros, &source, &base)
+	}
+	err = tx.QueryRowContext(ctx, projection+` FROM environment_runs WHERE id=? AND job_id=? FOR UPDATE`, c.Resource, c.Environment, c.Job).Scan(values...)
 	if err != nil {
 		return b, err
 	}
@@ -107,6 +121,12 @@ func (s *Service) allocate(ctx context.Context, c Candidate) (Binding, error) {
 			err = ErrIneligible
 		}
 		return b, err
+	}
+	if !due {
+		return b, ErrIneligible
+	}
+	if ordinal == 0 && !allowed {
+		return b, ErrNoResource
 	}
 	var ready bool
 	if err = tx.QueryRowContext(ctx, `SELECT status='DONE' FROM job_batches WHERE job_id=? AND batch_no=?`, c.Job, batch).Scan(&ready); err != nil {
@@ -190,13 +210,38 @@ func (s *Service) allocate(ctx context.Context, c Candidate) (Binding, error) {
 	if err = one(tx.ExecContext(ctx, `UPDATE execution_units SET status='DISPATCHED',current_attempt_id=? WHERE id=? AND current_attempt_id IS NULL`, attempt, unit)); err != nil {
 		return b, err
 	}
-	if err = one(tx.ExecContext(ctx, `UPDATE environment_runs SET status='ACTIVE' WHERE id=? AND status=? AND current_ordinal=?
+	if err = one(tx.ExecContext(ctx, `UPDATE environment_runs SET status='ACTIVE',last_schedule_at=UTC_TIMESTAMP(6),last_schedule_outcome='ALLOCATED' WHERE id=? AND status=? AND current_ordinal=?
  AND EXISTS(SELECT 1 FROM executor_nodes WHERE id=? AND session_epoch=? AND lease_until>UTC_TIMESTAMP(6))`, c.Environment, state, ordinal, c.Executor, epoch)); err != nil {
 		return b, err
+	}
+	if metric != nil && ordinal == 0 {
+		if err = tx.QueryRowContext(ctx, `SELECT GREATEST(0,TIMESTAMPDIFF(MICROSECOND,e.resource_wait_started_at,l.allocated_at))
+ FROM resource_leases l JOIN environment_runs e ON e.id=l.environment_run_id
+ WHERE l.resource_id=? AND l.fencing_token=?`, c.Resource, token).Scan(&waitMicros); err != nil {
+			return b, err
+		}
 	}
 	if err = tx.Commit(); err != nil {
 		return b, errors.Join(ErrCommitUnknown, err)
 	}
+	if metric != nil && ordinal == 0 {
+		switch source {
+		case "CI":
+			source = "ci"
+		case "MANUAL":
+			source = "manual"
+		default:
+			source = "unknown"
+		}
+		priority := [...]string{"low", "normal", "high"}[base]
+		metric.Event("scheduler_assignment_"+source, priority, 1)
+		if waitMicros.Valid {
+			metric.SchedulerWait(source, priority, time.Duration(waitMicros.Int64)*time.Microsecond)
+		} else {
+			metric.Event("scheduler_wait_unknown", source, 1)
+		}
+	}
+	metric.Observe("scheduler_eligibility_lag", "allocated", time.Duration(dueMicros)*time.Microsecond)
 	return Binding{Unit: unit, Attempt: attempt, Resource: c.Resource, Token: token, MessageID: message}, nil
 }
 
@@ -226,9 +271,15 @@ func (s *Service) run(ctx context.Context, log *slog.Logger) {
 	var after int64
 	for ctx.Err() == nil {
 		work, cancel := context.WithTimeout(ctx, time.Second)
+		measure := observability.From(ctx).Start("scheduler_scan")
 		jobs, err := q.SchedulerJobs(work, after)
+		if err == nil {
+			measure("ok")
+		} else {
+			measure("error")
+		}
 		cancel()
-		progress := false
+		progress := s.sharedRound(ctx, q, log)
 		for _, job := range jobs {
 			after = job
 			bound, e := s.scheduleOne(ctx, q, job, log)
@@ -256,7 +307,17 @@ func (s *Service) run(ctx context.Context, log *slog.Logger) {
 	}
 }
 
-func (s *Service) scheduleOne(ctx context.Context, q *mysqlquery.Queries, job int64, log *slog.Logger) (bool, error) {
+func (s *Service) scheduleOne(ctx context.Context, q *mysqlquery.Queries, job int64, log *slog.Logger) (scheduled bool, outcomeErr error) {
+	measure := observability.From(ctx).Start("scheduler_candidate")
+	outcome := "idle"
+	defer func() {
+		if outcomeErr != nil {
+			outcome = "error"
+		} else if scheduled {
+			outcome = "allocated"
+		}
+		measure(outcome)
+	}()
 	ctx, cancel := context.WithTimeout(ctx, 1200*time.Millisecond)
 	defer cancel()
 	env, err := q.SchedulerEnvironment(ctx, job)
@@ -279,27 +340,8 @@ func (s *Service) scheduleOne(ctx context.Context, q *mysqlquery.Queries, job in
 		if err != nil && !errors.Is(err, ErrIneligible) && !errors.Is(err, ErrNoResource) && !errors.Is(err, sql.ErrNoRows) {
 			return false, err
 		}
-	} else {
-		resources, err := q.SchedulerResources(ctx, mysqlquery.SchedulerResourcesParams{ResourceType: env.ResourceType, Capability: env.Capability})
-		if err != nil {
-			return false, err
-		}
-		for _, r := range resources {
-			at := time.Now()
-			binding, callErr := s.Allocate(ctx, Candidate{Job: job, Environment: env.ID, Resource: r.ID, Epoch: r.SessionEpoch, Executor: r.ExecutorID})
-			err = callErr
-			log.Debug("resource_t4_attempt", "job_id", job, "environment_id", env.ID, "resource_id", r.ID, "attempt_id", binding.Attempt, "elapsed_us", time.Since(at).Microseconds(), "outcome", err)
-			if err == nil {
-				return true, nil
-			}
-			if errors.Is(err, ErrIneligible) {
-				return false, nil
-			}
-			if !errors.Is(err, ErrNoResource) {
-				return false, err
-			}
-		}
 	}
+	outcome = "no_resource"
 	_, err = s.db.ExecContext(ctx, `UPDATE environment_runs SET next_schedule_at=TIMESTAMPADD(SECOND,1,UTC_TIMESTAMP(6))
  WHERE id=? AND status IN ('PLANNED','HANDOFF') AND next_schedule_at<=UTC_TIMESTAMP(6)`, env.ID)
 	return false, err

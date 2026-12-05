@@ -156,10 +156,21 @@ func (p *leaseFaultProxy) AccessResource(ctx context.Context, r *pb.ResourceAcce
 
 func TestStage10ResourceLeaseLinux(t *testing.T) {
 	_, db, dir := real(t)
-	ctx, stop := context.WithTimeout(t.Context(), 4*time.Minute)
+	crossing := os.Getenv("TASKMESH_STAGE11_WP2_RUNNER") == "1"
+	timeout := 4 * time.Minute
+	if crossing {
+		timeout = 20 * time.Minute
+	}
+	ctx, stop := context.WithTimeout(t.Context(), timeout)
 	defer stop()
 	long := os.Getenv("TASKMESH_STAGE10_RUNNER") == "1"
-	startStopController(t, ctx, dir, "lease-authority")
+	p := spawn(t, ctx, dir, "lease-authority", "controller", "TASKMESH_METRICS_ADDR="+os.Getenv("TASKMESH_STAGE11_CONTROLLER_METRICS"))
+	p.ready(t, ctx, `"msg":"service_started"`)
+	ops := os.Getenv("TASKMESH_STAGE11_WP2_FAULT_OPS") == "1"
+	if ops {
+		api := spawn(t, ctx, dir, "operations-api", "api", "TASKMESH_METRICS_ADDR=")
+		api.ready(t, ctx, `"msg":"service_started"`)
+	}
 	unused, err := net.Listen("tcp", "127.0.0.1:0")
 	must(t, err)
 	disconnectedAddress := unused.Addr().String()
@@ -206,6 +217,9 @@ func TestStage10ResourceLeaseLinux(t *testing.T) {
 		runnerSeconds, safetyTimeout, lease := []string{"39", "55", "55"}[i], 65, []int{42, 15, 55}[i]
 		if long {
 			runnerSeconds, safetyTimeout, lease = "117", 150, 0
+			if crossing {
+				runnerSeconds, safetyTimeout = "960", 1020
+			}
 		}
 		assets[fmt.Sprintf("%x", sha256.Sum256(raw))] = map[int]map[string]any{
 			0: {"Executable": "lease.sh", "Args": []string{runnerSeconds}, "TimeoutSeconds": safetyTimeout},
@@ -322,6 +336,9 @@ echo completed > completed
 			waitBudget := 55 * time.Second
 			if long {
 				waitBudget = 145 * time.Second
+				if crossing {
+					waitBudget = 17 * time.Minute
+				}
 			}
 			wait(t, ctx, waitBudget, func() bool {
 				var count int
@@ -336,6 +353,9 @@ echo completed > completed
 			must(t, json.Unmarshal([]byte(raw), &result))
 			must(t, json.Unmarshal([]byte(observed), &safe))
 			report["result"], report["state"], report["safety"] = result, state, safe
+			if crossing && (safe.Observation == nil || safe.Observation.ObservedUS <= f.firstUS.Load()+f.confirmedInitial.Load()*1000) {
+				t.Fatal("真实进程观察时间未跨首次权威租约", report)
+			}
 			if state != "AVAILABLE" || safe.Observation == nil || !safe.Observation.GroupGone {
 				t.Fatal(state, observed)
 			}
@@ -360,6 +380,11 @@ echo completed > completed
 		report["renew_rpcs"], report["unknown_commit_remaining_ms"], report["confirmed_recovery_ms"], report["mysql_paused"] =
 			f.renewals.Load(), f.unknownCommitMS.Load(), f.recoveredMS.Load(), f.databasePause.Load()
 		report["confirmed_renewal_rpcs"] = f.recoveryCount.Load()
+		if ops {
+			wp2OpsSnapshot(t, ctx, dir, "diag-attempt-"+f.kind, fmt.Sprintf("attempt?id=%d", attempt))
+			wp2OpsSnapshot(t, ctx, dir, "diag-resource-"+f.kind, fmt.Sprintf("resource?id=%d", resource))
+			wp2OpsSnapshot(t, ctx, dir, "diag-session-"+f.kind, "session?id="+id)
+		}
 		evidence(t, dir, "lease-"+f.kind, report)
 		if long && (f.confirmedInitial.Load() < 800000 || f.recoveryCount.Load() < 2) {
 			t.Fatal("默认租约或多轮确认不足", report)

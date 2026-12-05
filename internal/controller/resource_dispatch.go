@@ -10,6 +10,7 @@ import (
 	"github.com/gemhr/TaskMesh/internal/controller/outbox"
 	"github.com/gemhr/TaskMesh/internal/platform/broker"
 	"github.com/gemhr/TaskMesh/internal/platform/mysql"
+	"github.com/gemhr/TaskMesh/internal/platform/observability"
 )
 
 // 资源发布复用原 Outbox，专用两连接与 Controller 控制池分离。
@@ -39,6 +40,7 @@ func dispatchResources(ctx context.Context, cfg mysql.Config, owner string) erro
 		return err
 	}
 	defer db.Close()
+	defer observability.From(ctx).TrackPool("dispatcher", db)()
 	// 发布池在 Dispatcher 尾部确认结束后关闭。
 	publisher, err := broker.NewPublishPool(context.WithoutCancel(ctx), broker.PoolConfig{
 		Connections: 1, Channels: 1, Window: 64, GlobalWindow: 64, ConfirmTimeout: 5 * time.Second, IOTimeout: 3 * time.Second})

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"log/slog"
 	"os"
 	"runtime"
 	"sync"
@@ -12,9 +13,11 @@ import (
 
 	pb "github.com/gemhr/TaskMesh/gen/taskmesh/control/v1"
 	"github.com/gemhr/TaskMesh/internal/controller/aggregation"
+	"github.com/gemhr/TaskMesh/internal/controller/history"
 	"github.com/gemhr/TaskMesh/internal/controller/outbox"
 	"github.com/gemhr/TaskMesh/internal/controller/scheduler"
 	"github.com/gemhr/TaskMesh/internal/platform/mysql"
+	"github.com/gemhr/TaskMesh/internal/platform/observability"
 	"github.com/gemhr/TaskMesh/internal/platform/resourcelease"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/protobuf/proto"
@@ -22,6 +25,21 @@ import (
 
 func TestActiveResourceRenewalWP4(t *testing.T) {
 	_, db, dir := real(t)
+	modeArchive := os.Getenv("TASKMESH_STAGE11_ARCHIVE_COMPETE")
+	if modeArchive != "" {
+		t.Run("completed_history_fixture", TestEnvironmentSequenceCapacity)
+		if t.Failed() {
+			t.FailNow()
+		}
+	}
+	if modeArchive == "worker" {
+		if os.Getenv("TASKMESH_STAGE10_DEPLOYMENT") != "1" || os.Getenv("TASKMESH_CASE_HISTORY_ARCHIVE") != "1" {
+			t.Fatal("正式归档 Worker 专项需要独立 Controller 并启用归档")
+		}
+		// 此时隔离库只有刚建立的已结算历史夹具。构造超过保留期的测试时间，不修改容量任务的事实。
+		_, err := db.Exec("UPDATE resource_safety_settlements SET settled_at=TIMESTAMPADD(DAY,-31,UTC_TIMESTAMP(6))")
+		must(t, err)
+	}
 	soak := wp3SoakDuration(t)
 	wp3 := os.Getenv("TASKMESH_STAGE10_WP3") == "1"
 	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Minute+soak)
@@ -43,13 +61,26 @@ func TestActiveResourceRenewalWP4(t *testing.T) {
 		defer leaseDB.Close()
 	}
 	svc := NewWithLeasePool(db, leaseDB)
+	wp1 := os.Getenv("TASKMESH_STAGE11_WP1") == "1"
+	if wp1 && os.Getenv("TASKMESH_STAGE10_DEPLOYMENT") != "1" {
+		var stopMetrics func()
+		ctx, stopMetrics = observability.Configure(ctx, slog.Default())
+		defer stopMetrics()
+		m := observability.From(ctx)
+		cfg, err := mysql.FromEnv()
+		must(t, err)
+		defer m.TrackPool("controller_main", db)()
+		defer m.TrackPool("controller_lease", leaseDB)()
+		defer observability.ObserveMySQL(ctx, cfg, slog.Default())()
+		svc.TrackAdmission(m)
+	}
 	endpoint := serveFixture(t, ctx, svc)
 	var clients [16]pb.ExecutorControlClient
 	for i := range clients {
 		clients[i] = client(t, endpoint)
 	}
 	plan := makeSequencePlan(n, 1, "renewal")
-	if soak > 0 {
+	if soak > 0 || wp1 {
 		// 承载长生命周期的 Job 使用单版本；并行的小 Job 单独覆盖三版本 HANDOFF。
 		for i := range plan.Environments {
 			plan.Environments[i].Versions = plan.Environments[i].Versions[:1]
@@ -174,7 +205,8 @@ func TestActiveResourceRenewalWP4(t *testing.T) {
 		}))
 	})
 	if os.Getenv("TASKMESH_STAGE10_DEPLOYMENT") == "1" {
-		startStopController(t, ctx, dir, "wp3-authority")
+		p := spawn(t, ctx, dir, "wp3-authority", "controller", "TASKMESH_METRICS_ADDR="+os.Getenv("TASKMESH_STAGE11_CONTROLLER_METRICS"))
+		p.ready(t, ctx, `"msg":"service_started"`)
 		for i := range clients {
 			clients[i] = client(t, os.Getenv("TASKMESH_GRPC_ADDR"))
 		}
@@ -187,7 +219,46 @@ func TestActiveResourceRenewalWP4(t *testing.T) {
 	leasePool := leaseDB.Stats()
 	before := mysqlCounters(t, ctx, db)
 	start := time.Now()
+	var coldAtStart int
+	if modeArchive == "worker" {
+		must(t, db.QueryRowContext(ctx, "SELECT COUNT(*) FROM archived_case_result_history").Scan(&coldAtStart))
+	}
 	close(measure)
+	if modeArchive == "on" {
+		cfg, err := mysql.FromEnv()
+		must(t, err)
+		cfg.MaxOpen, cfg.MaxIdle, cfg.InterpolateParams = 1, 1, true
+		archiveDB, err := mysql.Open(ctx, cfg)
+		must(t, err)
+		t.Cleanup(func() { _ = archiveDB.Close() })
+		archiveCtx, stopArchive := context.WithCancel(ctx)
+		archiveDone := make(chan struct{})
+		go func() {
+			defer close(archiveDone)
+			tick := time.NewTicker(100 * time.Millisecond)
+			defer tick.Stop()
+			a := history.NewArchiver(archiveDB)
+			var total, failures int
+			for {
+				select {
+				case <-archiveCtx.Done():
+					evidence(t, dir, "archive-competition", map[string]int{"moved": total, "errors": failures})
+					return
+				case <-tick.C:
+					call, cancel := context.WithTimeout(archiveCtx, 2*time.Second)
+					batch, err := a.MoveBefore(call, start.UTC())
+					cancel()
+					if err != nil && archiveCtx.Err() == nil {
+						failures++
+					}
+					if err == nil {
+						total += batch.Moved
+					}
+				}
+			}
+		}()
+		defer func() { stopArchive(); <-archiveDone }()
+	}
 	stopPoolSample := make(chan struct{})
 	poolSamples := make(chan [][2]sql.DBStats, 1)
 	go func() {
@@ -396,6 +467,18 @@ func TestActiveResourceRenewalWP4(t *testing.T) {
 	workers.Wait()
 	end := time.Since(start)
 	close(finishedMeasure)
+	if modeArchive == "worker" {
+		var cold, hot, afterAttempt, throughAttempt int
+		must(t, db.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM archived_case_result_history),
+ (SELECT COUNT(*) FROM case_result_history h JOIN resource_safety_settlements z ON z.attempt_id=h.attempt_id
+  WHERE z.settled_at<TIMESTAMPADD(DAY,-30,UTC_TIMESTAMP(6))),after_attempt_id,through_attempt_id
+ FROM case_history_archive_checkpoint WHERE singleton=1`).Scan(&cold, &hot, &afterAttempt, &throughAttempt))
+		evidence(t, dir, "formal-archive-worker", map[string]any{"cold_at_start": coldAtStart, "cold_at_end": cold, "eligible_hot_at_end": hot,
+			"checkpoint_after": afterAttempt, "checkpoint_through": throughAttempt, "measurement_seconds": end.Seconds(), "synthetic_retention_fixture": true})
+		if cold <= coldAtStart || cold+hot != 30000 {
+			t.Fatalf("正式归档 Worker 未推进或历史数量异常: start=%d cold=%d hot=%d", coldAtStart, cold, hot)
+		}
+	}
 	close(stopPoolSample)
 	evidence(t, dir, "wp2-pool-samples", <-poolSamples)
 	profileAfter := stage10Snapshot(t, ctx, dir, "after", db)
@@ -458,7 +541,7 @@ func TestActiveResourceRenewalWP4(t *testing.T) {
 		evidence(t, dir, "renewal-identities", renewalResults)
 		wp3CenterSessions(t, ctx, db, dir, n)
 	}
-	if soak > 0 {
+	if soak > 0 || wp1 {
 		if active == n && cancelled == 0 && expiredResources+expiredNodes+epochChanged+mismatches == 0 && wp3Lost(nodes) == 0 {
 			wp3Settle(t, ctx, db, svc, clients[:], dir, job, envs, keys, initialReports)
 		}

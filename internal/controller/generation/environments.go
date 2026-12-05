@@ -13,6 +13,8 @@ import (
 type EnvironmentPlan struct {
 	ResourceType      string   `json:"resource_type"`
 	Capability        string   `json:"capability"`
+	Priority          string   `json:"priority,omitempty"`
+	ResourceIDs       []int64  `json:"resource_ids,omitempty"`
 	Source            string   `json:"source"`
 	Versions          []string `json:"versions"`
 	Cases             []string `json:"cases,omitempty"`
@@ -30,6 +32,19 @@ func environmentSnapshot(plan Plan) ([]byte, string, error) {
 		if !resourceLabel.MatchString(env.ResourceType) || !resourceLabel.MatchString(env.Capability) ||
 			(env.Source != "CI" && env.Source != "MANUAL") || len(env.Versions) != versions {
 			return nil, "", errors.New("资源类型、来源或版本数无效")
+		}
+		if env.Priority != "" && env.Priority != "LOW" && env.Priority != "NORMAL" && env.Priority != "HIGH" {
+			return nil, "", errors.New("无效的任务优先级")
+		}
+		if len(env.ResourceIDs) > 16 || env.Source == "MANUAL" && len(env.Versions) != 1 && len(env.ResourceIDs) > 0 {
+			return nil, "", errors.New("指定候选上限为 16，手工指定资源使用单版本")
+		}
+		seen := make(map[int64]struct{}, len(env.ResourceIDs))
+		for _, id := range env.ResourceIDs {
+			if _, duplicate := seen[id]; id < 1 || duplicate {
+				return nil, "", errors.New("候选资源需要正数及唯一身份")
+			}
+			seen[id] = struct{}{}
 		}
 		if len(env.Cases) > 100 {
 			return nil, "", errors.New("每版本最多 100 项 Case")
@@ -52,11 +67,14 @@ func environmentSnapshot(plan Plan) ([]byte, string, error) {
 
 func initializeEnvironments(ctx context.Context, tx *sql.Tx, job int64, snapshot string, batchSize, versions int) error {
 	_, err := tx.ExecContext(ctx, `INSERT INTO environment_runs
- (job_id,batch_no,environment_plan_key,first_plan_key,version_count,resource_type,capability,source)
- SELECT ?, ((x.ord-1)*?) DIV ?, x.ord-1,(x.ord-1)*?, ?,x.resource_type,x.capability,x.source
+ (job_id,batch_no,environment_plan_key,first_plan_key,version_count,resource_type,capability,source,
+  base_priority,candidate_resource_ids,next_schedule_at)
+ SELECT ?, ((x.ord-1)*?) DIV ?, x.ord-1,(x.ord-1)*?, ?,x.resource_type,x.capability,x.source,
+ CASE x.priority WHEN 'LOW' THEN 0 WHEN 'HIGH' THEN 2 ELSE 1 END,x.resource_ids,'9999-12-31 23:59:59'
  FROM JSON_TABLE(?, '$.environments[*]' COLUMNS(ord FOR ORDINALITY,
  resource_type VARCHAR(64) PATH '$.resource_type', capability VARCHAR(64) PATH '$.capability',
- source VARCHAR(16) PATH '$.source')) x`, job, versions, batchSize, versions, versions, snapshot)
+ source VARCHAR(16) PATH '$.source', priority VARCHAR(8) PATH '$.priority',
+ resource_ids JSON PATH '$.resource_ids')) x`, job, versions, batchSize, versions, versions, snapshot)
 	return err
 }
 
@@ -80,6 +98,12 @@ func generateVersions(ctx context.Context, tx *sql.Tx, claim Claim, start, end i
  JOIN manifests m ON m.job_id=u.job_id JOIN JSON_TABLE(COALESCE(JSON_EXTRACT(m.snapshot,CONCAT('$.environments[',e.environment_plan_key,'].cases')),JSON_ARRAY()),
  '$[*]' COLUMNS(ordinal FOR ORDINALITY)) c WHERE u.job_id=? AND u.batch_no=?`, claim.JobID, claim.BatchNo)
 	if err != nil {
+		return err
+	}
+	// T3 建好版本及 Case 后，原子发布首次等待起点和调度资格。
+	if _, err = tx.ExecContext(ctx, `UPDATE environment_runs
+ SET resource_wait_started_at=UTC_TIMESTAMP(6), next_schedule_at=UTC_TIMESTAMP(6)
+ WHERE job_id=? AND batch_no=? AND status='PLANNED' AND resource_wait_started_at IS NULL`, claim.JobID, claim.BatchNo); err != nil {
 		return err
 	}
 	res, err = tx.ExecContext(ctx, `UPDATE job_batches SET status='DONE'

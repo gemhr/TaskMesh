@@ -36,9 +36,14 @@ func TestStage10BoundedControl(t *testing.T) {
 		t.Fatal(empty)
 	}
 	var explain string
-	must(t, db.QueryRowContext(ctx, "EXPLAIN ANALYZE "+emptyControlQuery, id.ExecutorId, 2, id.InstanceId, id.ExecutorId).Scan(&explain))
+	must(t, db.QueryRowContext(ctx, "EXPLAIN ANALYZE "+emptyControlQuery, id.ExecutorId, 2, 2, 2, id.InstanceId, id.ExecutorId).Scan(&explain))
 	laterJob := planCommands(t, ctx, db, id.ExecutorId, "stage10-later-history", 1)
 	laterID := attempt(laterJob)
+	sparse, err := first.GetExecutionControl(ctx, &pb.ExecutionControlRequest{Session: id, BoundedScan: true, Limit: 1})
+	must(t, err)
+	if sparse.ThroughAttemptId != laterID || sparse.NextAfterAttemptId != firstID || len(sparse.Intents) != 0 {
+		t.Fatal(sparse)
+	}
 	stop, err := jobstop.New(db).Cancel(ctx, laterJob, "stage10-priority", "priority outside current page")
 	must(t, err)
 	committed := time.Now()

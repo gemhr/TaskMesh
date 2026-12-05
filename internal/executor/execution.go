@@ -13,6 +13,7 @@ import (
 
 	pb "github.com/gemhr/TaskMesh/gen/taskmesh/control/v1"
 	"github.com/gemhr/TaskMesh/internal/platform/journal"
+	"github.com/gemhr/TaskMesh/internal/platform/observability"
 	"github.com/gemhr/TaskMesh/internal/platform/resourcelease"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -43,7 +44,9 @@ func (c *CommandControl) execute(ctx context.Context, cfg executionConfig, log *
 		workers.Go(func() {
 			for x := range in {
 				if work.Err() == nil {
+					releaseSlot := observability.From(work).Active("executor_slots_used")
 					err := c.executeWithRunner(work, cfg.root, x.receipt, x.spec, cfg.runner)
+					releaseSlot()
 					if err != nil {
 						log.Warn("execution_candidate_pending", "message_id", x.receipt.Envelope.MessageID, "error", err)
 						if errors.Is(err, errHoldExecution) {
@@ -103,9 +106,27 @@ func (c *CommandControl) executeWithRunner(ctx context.Context, root string, x j
 	ctx, cancelExecution := context.WithCancelCause(ctx)
 	var renewalDone chan struct{}
 	defer func() {
+		cause := context.Cause(ctx)
 		cancelExecution(nil)
 		if renewalDone != nil {
 			<-renewalDone
+		}
+		if cause == nil {
+			return
+		}
+		outcome := "cancelled"
+		if errors.Is(cause, journal.ErrJobStopped) {
+			outcome = "job_stop"
+		}
+		switch {
+		case errors.Is(cause, resourcelease.ErrBudget):
+			outcome = "budget_exhausted"
+		case c.authority.Err() != nil || status.Code(cause) == codes.FailedPrecondition || status.Code(cause) == codes.PermissionDenied:
+			outcome = "authority_lost"
+		}
+		observability.From(ctx).Event("execution_cancel", outcome, 1)
+		if outcome == "budget_exhausted" || outcome == "authority_lost" {
+			slog.WarnContext(ctx, "execution_authority_ended", "reason", outcome, "executor_id", c.identity.GetExecutorId(), "epoch", c.identity.GetSessionEpoch(), "job_id", x.Envelope.ManifestID, "attempt_id", x.Envelope.AttemptID, "resource_id", x.Envelope.ResourceID)
 		}
 	}()
 	if _, loaded := c.activeExecution.LoadOrStore(x.Envelope.AttemptID, activeExecution{job: x.Envelope.ManifestID, cancel: cancelExecution}); loaded {
@@ -175,6 +196,9 @@ func (c *CommandControl) executeWithRunner(ctx context.Context, root string, x j
 			}
 			lease, err = resourcelease.New(ctx, cancelExecution, sent, first.GetLeaseRemainingMs())
 			if err != nil {
+				if errors.Is(err, resourcelease.ErrBudget) {
+					observability.From(ctx).Event("resource_initial_confirmation", "budget_insufficient", 1)
+				}
 				return err
 			}
 			renewalDone = make(chan struct{})
@@ -207,11 +231,15 @@ func (c *CommandControl) executeWithRunner(ctx context.Context, root string, x j
 	// 领取先于创建专用目录，避免启动意图提交失败后目录阻塞同一 launch_id。
 	dirErr := os.Mkdir(dir, 0700)
 	if dirErr == nil {
+		running := func() {}
 		result = runner(ctx, spec, dir, launch, start, func(pid int) error {
+			running = observability.From(ctx).Active("runners")
 			return persist(func(local context.Context) error {
 				return c.journal.ExecutionStarted(local, x.Seq, launch, pid, time.Now().UnixMicro())
 			})
 		}, closeGate)
+		running()
+		observability.From(ctx).Event("runner_return", "finished", 1)
 	}
 	if !startAttempted && (stopBeforeStart || errors.Is(context.Cause(ctx), journal.ErrJobStopped)) {
 		err = persist(func(local context.Context) error { _, e := c.journal.RecordSuppressedStart(local, x); return e })
@@ -265,6 +293,11 @@ func (c *CommandControl) reconcileUncertain(ctx context.Context, log *slog.Logge
 				err = callErr
 				if err == nil && v.GetKind() == pb.ReceiptDecision_OBSERVE_ONLY && v.GetHistoricalLaunchId() == launch {
 					err = c.journal.NoteExecutionReconciled(ctx, x.Seq, launch)
+					if err == nil {
+						log.Info("historical_execution_observed", "job_id", x.Envelope.ManifestID,
+							"unit_id", x.Envelope.UnitID, "attempt_id", x.Envelope.AttemptID, "launch_id", launch,
+							"epoch", c.identity.SessionEpoch, "historical_epoch", x.Envelope.Epoch, "outcome", "observe_only")
+					}
 				}
 			}
 			if err != nil {

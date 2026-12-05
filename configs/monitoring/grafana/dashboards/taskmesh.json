@@ -1,0 +1,1301 @@
+{
+  "uid": "taskmesh-wp1",
+  "title": "TaskMesh 可观测性",
+  "schemaVersion": 41,
+  "refresh": "15s",
+  "time": {
+    "from": "now-20m",
+    "to": "now"
+  },
+  "tags": [
+    "TaskMesh"
+  ],
+  "panels": [
+    {
+      "id": 1,
+      "type": "row",
+      "title": "平台概览",
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "采集目标在线",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "taskmesh-prometheus"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 0,
+        "y": 1
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "taskmesh-prometheus"
+          },
+          "expr": "up",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "任务生成率",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "taskmesh-prometheus"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 12,
+        "y": 1
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "taskmesh-prometheus"
+          },
+          "expr": "sum(rate(taskmesh_events_total{operation=\"generation_units\",outcome=\"committed\"}[2m]))",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "活跃 Runner",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "taskmesh-prometheus"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 0,
+        "y": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "taskmesh-prometheus"
+          },
+          "expr": "sum(taskmesh_work{operation=\"runners\"})",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "T8/T10 中心接受与本地确认",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "taskmesh-prometheus"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 12,
+        "y": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "taskmesh-prometheus"
+          },
+          "expr": "sum by (operation,outcome)(rate(taskmesh_events_total{operation=~\"reporter_t8|reporter_t10\"}[2m]))",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "row",
+      "title": "任务生成与消息投递",
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 15
+      },
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "生成批次 P95",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "taskmesh-prometheus"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 0,
+        "y": 16
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "taskmesh-prometheus"
+          },
+          "expr": "histogram_quantile(0.95,sum by(le)(rate(taskmesh_operation_duration_seconds_bucket{operation=\"generation_batch\",outcome=\"committed\"}[2m])))",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Outbox 有效快照",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "taskmesh-prometheus"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 12,
+        "y": 16
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "taskmesh-prometheus"
+          },
+          "expr": "max by(kind)(taskmesh_sample_value{kind=~\"outbox_.*\"} and on(instance,source) (taskmesh_sample_fresh == 1))",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "RabbitMQ Ready / Unacked",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "taskmesh-prometheus"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 0,
+        "y": 23
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "taskmesh-prometheus"
+          },
+          "expr": "{__name__=~\"rabbitmq_queue_messages_ready|rabbitmq_queue_messages_unacked\"}",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "发布、投递、确认速率",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "taskmesh-prometheus"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 12,
+        "y": 23
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "taskmesh-prometheus"
+          },
+          "expr": "sum(rate(rabbitmq_channel_messages_published_total[2m]))",
+          "refId": "A",
+          "legendFormat": "published"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "taskmesh-prometheus"
+          },
+          "expr": "sum(rate(rabbitmq_channel_messages_delivered_total[2m]))",
+          "refId": "B",
+          "legendFormat": "delivered"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "taskmesh-prometheus"
+          },
+          "expr": "sum(rate(rabbitmq_channel_messages_acked_total[2m]))",
+          "refId": "C",
+          "legendFormat": "acked"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "taskmesh-prometheus"
+          },
+          "expr": "sum(rate(rabbitmq_channel_messages_confirmed_total[2m]))",
+          "refId": "D",
+          "legendFormat": "confirmed"
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "应用 Claim、Confirm 与结算",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "taskmesh-prometheus"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 0,
+        "y": 30
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "taskmesh-prometheus"
+          },
+          "expr": "sum by(operation,outcome)(rate(taskmesh_events_total{operation=~\"outbox_.*|publisher_confirm\"}[2m]))",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "type": "row",
+      "title": "Controller 控制面",
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 37
+      },
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "id": 13,
+      "type": "timeseries",
+      "title": "控制读取拒绝率",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "taskmesh-prometheus"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 0,
+        "y": 38
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "taskmesh-prometheus"
+          },
+          "expr": "(sum(rate(taskmesh_requests_total{transport=\"grpc_server\",operation=\"GetExecutionControl\",outcome=~\"admission_rejected|wait_timeout\"}[2m])) or 0*sum(rate(taskmesh_requests_total{transport=\"grpc_server\",operation=\"GetExecutionControl\"}[2m]))) / (sum(rate(taskmesh_requests_total{transport=\"grpc_server\",operation=\"GetExecutionControl\"}[2m])) > 0)",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 14,
+      "type": "timeseries",
+      "title": "gRPC P95 / P99",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "taskmesh-prometheus"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 12,
+        "y": 38
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "taskmesh-prometheus"
+          },
+          "expr": "histogram_quantile(0.95,sum by(operation,le)(rate(taskmesh_request_duration_seconds_bucket{transport=\"grpc_server\",outcome=\"ok\"}[2m])))",
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "taskmesh-prometheus"
+          },
+          "expr": "histogram_quantile(0.99,sum by(operation,le)(rate(taskmesh_request_duration_seconds_bucket{transport=\"grpc_server\",outcome=\"ok\"}[2m])))",
+          "refId": "B"
+        }
+      ]
+    },
+    {
+      "id": 15,
+      "type": "timeseries",
+      "title": "准入槽与等候",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "taskmesh-prometheus"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 0,
+        "y": 45
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "taskmesh-prometheus"
+          },
+          "expr": "sum by(gate,state)(taskmesh_admission_slots)",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 16,
+      "type": "timeseries",
+      "title": "调度与积压",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "taskmesh-prometheus"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 12,
+        "y": 45
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "taskmesh-prometheus"
+          },
+          "expr": "sum by(outcome)(rate(taskmesh_events_total{operation=\"scheduler_candidate\"}[2m]))",
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "taskmesh-prometheus"
+          },
+          "expr": "max(taskmesh_sample_value{kind=\"scheduler_waiting\"} and on(instance,source)(taskmesh_sample_fresh == 1))",
+          "refId": "B"
+        }
+      ]
+    },
+    {
+      "id": 17,
+      "type": "row",
+      "title": "数据库与连接池",
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 52
+      },
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "id": 18,
+      "type": "timeseries",
+      "title": "连接池占用、空闲和上限",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "taskmesh-prometheus"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 0,
+        "y": 53
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "taskmesh-prometheus"
+          },
+          "expr": "taskmesh_db_pool_in_use",
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "taskmesh-prometheus"
+          },
+          "expr": "taskmesh_db_pool_idle",
+          "refId": "B"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "taskmesh-prometheus"
+          },
+          "expr": "taskmesh_db_pool_max_open",
+          "refId": "C"
+        }
+      ]
+    },
+    {
+      "id": 19,
+      "type": "timeseries",
+      "title": "每秒连接等待总时长",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "taskmesh-prometheus"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 12,
+        "y": 53
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "taskmesh-prometheus"
+          },
+          "expr": "sum by(pool)(rate(taskmesh_db_pool_wait_seconds_total[2m]))",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 20,
+      "type": "timeseries",
+      "title": "MySQL Connections 与连接周转",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "taskmesh-prometheus"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 0,
+        "y": 60
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "taskmesh-prometheus"
+          },
+          "expr": "rate(mysql_global_status_connections[2m])",
+          "refId": "A",
+          "legendFormat": "MySQL Connections/s"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "taskmesh-prometheus"
+          },
+          "expr": "sum by(pool)(rate(taskmesh_db_pool_max_idle_closed_total[2m]))",
+          "refId": "B",
+          "legendFormat": "{{pool}} 超额空闲关闭/s"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "taskmesh-prometheus"
+          },
+          "expr": "sum by(pool)(rate(taskmesh_db_pool_max_idle_time_closed_total[2m]))",
+          "refId": "C",
+          "legendFormat": "{{pool}} 空闲超时关闭/s"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "taskmesh-prometheus"
+          },
+          "expr": "sum by(pool)(rate(taskmesh_db_pool_max_lifetime_closed_total[2m]))",
+          "refId": "D",
+          "legendFormat": "{{pool}} 寿命到期关闭/s"
+        }
+      ]
+    },
+    {
+      "id": 21,
+      "type": "timeseries",
+      "title": "MySQL 当前线程与连接",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "taskmesh-prometheus"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 12,
+        "y": 60
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "taskmesh-prometheus"
+          },
+          "expr": "mysql_global_status_threads_connected",
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "taskmesh-prometheus"
+          },
+          "expr": "mysql_global_status_threads_running",
+          "refId": "B"
+        }
+      ]
+    },
+    {
+      "id": 22,
+      "type": "timeseries",
+      "title": "权威样本有效性",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "taskmesh-prometheus"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 0,
+        "y": 67
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "taskmesh-prometheus"
+          },
+          "expr": "taskmesh_sample_ok",
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "taskmesh-prometheus"
+          },
+          "expr": "taskmesh_sample_fresh",
+          "refId": "B"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "taskmesh-prometheus"
+          },
+          "expr": "time()- (taskmesh_sample_last_success_timestamp_seconds > 0)",
+          "refId": "C"
+        }
+      ]
+    },
+    {
+      "id": 23,
+      "type": "row",
+      "title": "Executor 与 Runner",
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 74
+      },
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "id": 24,
+      "type": "timeseries",
+      "title": "Executor 会话与 Slot",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "taskmesh-prometheus"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 0,
+        "y": 75
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "taskmesh-prometheus"
+          },
+          "expr": "taskmesh_work{operation=~\"executor_.*|runners\"}",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 25,
+      "type": "timeseries",
+      "title": "持久收件与 ACK",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "taskmesh-prometheus"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 12,
+        "y": 75
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "taskmesh-prometheus"
+          },
+          "expr": "sum by(operation,outcome)(rate(taskmesh_events_total{operation=~\"consumer_.*\"}[2m]))",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 26,
+      "type": "timeseries",
+      "title": "Journal 状态与 Reporter 积压",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "taskmesh-prometheus"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 0,
+        "y": 82
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "taskmesh-prometheus"
+          },
+          "expr": "sum by(kind)(taskmesh_sample_value{source=\"journal\",kind!~\".*_seconds\"} and on(instance,source)(taskmesh_sample_fresh == 1))",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 27,
+      "type": "timeseries",
+      "title": "Reporter 最早观测年龄",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "taskmesh-prometheus"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 12,
+        "y": 82
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "taskmesh-prometheus"
+          },
+          "expr": "max by(kind)(taskmesh_sample_value{source=\"journal\",kind=~\".*_seconds\"} and on(instance,source)(taskmesh_sample_fresh == 1))",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 28,
+      "type": "row",
+      "title": "租约与资源安全",
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 89
+      },
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "id": 29,
+      "type": "timeseries",
+      "title": "心跳/续期请求结果",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "taskmesh-prometheus"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 0,
+        "y": 90
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "taskmesh-prometheus"
+          },
+          "expr": "sum by(operation,outcome)(rate(taskmesh_requests_total{transport=\"grpc_server\",operation=~\"Heartbeat|RenewResource\"}[2m]))",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 30,
+      "type": "timeseries",
+      "title": "续期重试及执行取消",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "taskmesh-prometheus"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 12,
+        "y": 90
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "taskmesh-prometheus"
+          },
+          "expr": "sum by(operation,outcome)(increase(taskmesh_events_total{operation=~\"renewal_rpc|execution_cancel\"}[2m]))",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 31,
+      "type": "timeseries",
+      "title": "资源安全状态",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "taskmesh-prometheus"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 0,
+        "y": 97
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "taskmesh-prometheus"
+          },
+          "expr": "max by(kind)(taskmesh_sample_value{kind=~\"resource_(available|occupied|releasing|quarantined)\"} and on(instance,source)(taskmesh_sample_fresh == 1))",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 32,
+      "type": "timeseries",
+      "title": "安全恢复、结算和移交",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "taskmesh-prometheus"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 12,
+        "y": 97
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "taskmesh-prometheus"
+          },
+          "expr": "sum by(operation,outcome)(increase(taskmesh_events_total{operation=~\"safety_recovery_check|resource_.*\"}[2m]))",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 33,
+      "type": "row",
+      "title": "Go Runtime 与进程",
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 104
+      },
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "id": 34,
+      "type": "timeseries",
+      "title": "Goroutine",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "taskmesh-prometheus"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 0,
+        "y": 105
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "taskmesh-prometheus"
+          },
+          "expr": "go_goroutines",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 35,
+      "type": "timeseries",
+      "title": "Go Heap、进程 RSS",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "taskmesh-prometheus"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 12,
+        "y": 105
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "taskmesh-prometheus"
+          },
+          "expr": "go_memstats_heap_alloc_bytes",
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "taskmesh-prometheus"
+          },
+          "expr": "process_resident_memory_bytes",
+          "refId": "B"
+        }
+      ]
+    },
+    {
+      "id": 36,
+      "type": "timeseries",
+      "title": "进程 CPU",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "taskmesh-prometheus"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 0,
+        "y": 112
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "taskmesh-prometheus"
+          },
+          "expr": "rate(process_cpu_seconds_total[2m])",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 37,
+      "type": "timeseries",
+      "title": "GC 速率",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "taskmesh-prometheus"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 12,
+        "y": 112
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "taskmesh-prometheus"
+          },
+          "expr": "rate(go_gc_duration_seconds_count[2m])",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 38,
+      "type": "timeseries",
+      "title": "Case 历史归档进度",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "taskmesh-prometheus"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 0,
+        "y": 119
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "taskmesh-prometheus"
+          },
+          "expr": "sum by(operation,outcome)(rate(taskmesh_events_total{operation=~\"case_history_archive|case_history_candidates|case_history_rows\"}[5m]))",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 39,
+      "type": "timeseries",
+      "title": "Case 历史归档事务与工作槽",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "taskmesh-prometheus"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 12,
+        "y": 119
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "taskmesh-prometheus"
+          },
+          "expr": "histogram_quantile(0.95,sum by(le)(rate(taskmesh_operation_duration_seconds_bucket{operation=\"case_history_archive\"}[5m])))",
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "taskmesh-prometheus"
+          },
+          "expr": "taskmesh_work{operation=\"case_history_archive\"}",
+          "refId": "B"
+        }
+      ]
+    },
+    {
+      "id": 40,
+      "title": "共享资源调度候选样本",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "taskmesh-prometheus"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 0,
+        "y": 126
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "taskmesh-prometheus"
+          },
+          "expr": "taskmesh_work{operation=~\"scheduler_due_sample_(source|base|effective)_.*\"}",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 41,
+      "title": "共享资源首次等待 P95",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "taskmesh-prometheus"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 12,
+        "y": 126
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "taskmesh-prometheus"
+          },
+          "expr": "histogram_quantile(0.95,sum by(source,priority,le)(rate(taskmesh_scheduler_wait_seconds_bucket[5m])))",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 42,
+      "title": "共享资源分配、竞争及退避",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "taskmesh-prometheus"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 0,
+        "y": 133
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "taskmesh-prometheus"
+          },
+          "expr": "sum by(operation,outcome)(rate(taskmesh_events_total{operation=~\"scheduler_assignment_.*|scheduler_t4_.*|scheduler_backoff|scheduler_aging\"}[5m]))",
+          "refId": "A"
+        }
+      ]
+    }
+  ]
+}

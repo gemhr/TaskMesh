@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/gemhr/TaskMesh/internal/platform/journal"
+	"github.com/gemhr/TaskMesh/internal/platform/observability"
 	amqp "github.com/rabbitmq/amqp091-go"
 )
 
@@ -354,6 +355,8 @@ func (c *Consumer) finishPause(err error, ch *amqp.Channel, in <-chan amqp.Deliv
 }
 
 func (c *Consumer) writeBatch(ctx, authority context.Context, ch *amqp.Channel, batch []deliveryBatch) error {
+	m := observability.From(ctx)
+	m.Event("consumer_delivery", "received", len(batch))
 	inputs := make([]journal.Input, 0, len(batch))
 	indices := make([]int, 0, len(batch))
 	blocked := make([]amqp.Delivery, 0, len(batch))
@@ -398,6 +401,7 @@ func (c *Consumer) writeBatch(ctx, authority context.Context, ch *amqp.Channel, 
 			}
 		}
 		if err != nil {
+			m.Event("consumer_journal", "error", len(indices))
 			for _, i := range indices {
 				blocked = append(blocked, batch[i].delivery)
 			}
@@ -454,9 +458,11 @@ func (c *Consumer) writeBatch(ctx, authority context.Context, ch *amqp.Channel, 
 					valid = append(valid, indices[k])
 				}
 				if r.Status == journal.Stored {
+					m.Event("consumer_journal", "stored", 1)
 					c.stats.Stored++
 				} else {
 					c.stats.Duplicates++
+					m.Event("consumer_journal", "replayed", 1)
 				}
 				observeMicros(c.receiptHist[:], settled.Sub(b.at))
 			}
@@ -472,11 +478,13 @@ func (c *Consumer) writeBatch(ctx, authority context.Context, ch *amqp.Channel, 
 					return amqp.ErrClosed
 				}
 				if err = ch.Ack(b.delivery.DeliveryTag, false); err != nil {
+					m.Event("consumer_ack", "error", 1)
 					c.update(func(s *ConsumerStats) { s.AckErrors++; s.AckUncertain++ })
 					return err
 				}
 				c.mu.Lock()
 				c.stats.AckCalls++
+				m.Event("consumer_ack", "sent", 1)
 				c.stats.LastAck = time.Now()
 				observeMicros(c.ackHist[:], time.Since(settled))
 				c.mu.Unlock()

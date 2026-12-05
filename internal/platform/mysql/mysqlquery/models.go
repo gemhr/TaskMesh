@@ -10,12 +10,25 @@ import (
 	"time"
 )
 
+type ArchivedCaseResultHistory struct {
+	AttemptID       int64
+	ExecutionUnitID int64
+	CaseOrdinal     int32
+	Outcome         string
+}
+
 type CaseExecution struct {
 	ExecutionUnitID int64
 	CaseOrdinal     int32
 	State           string
 	Outcome         sql.NullString
 	Reason          sql.NullString
+}
+
+type CaseHistoryArchiveCheckpoint struct {
+	Singleton        int8
+	AfterAttemptID   int64
+	ThroughAttemptID int64
 }
 
 type CaseResultHistory struct {
@@ -50,18 +63,24 @@ type EnvironmentResource struct {
 }
 
 type EnvironmentRun struct {
-	ID                 int64
-	JobID              int64
-	BatchNo            int32
-	EnvironmentPlanKey int32
-	FirstPlanKey       int32
-	VersionCount       int32
-	ResourceType       string
-	Capability         string
-	Source             string
-	Status             string
-	CurrentOrdinal     int32
-	NextScheduleAt     time.Time
+	ID                    int64
+	JobID                 int64
+	BatchNo               int32
+	EnvironmentPlanKey    int32
+	FirstPlanKey          int32
+	VersionCount          int32
+	ResourceType          string
+	Capability            string
+	Source                string
+	Status                string
+	CurrentOrdinal        int32
+	NextScheduleAt        time.Time
+	BasePriority          sql.NullInt16
+	CandidateResourceIds  json.RawMessage
+	ResourceWaitStartedAt sql.NullTime
+	LegacyPolicyAt        sql.NullTime
+	LastScheduleAt        sql.NullTime
+	LastScheduleOutcome   sql.NullString
 }
 
 type ExecutionAttempt struct {

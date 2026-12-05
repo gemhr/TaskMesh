@@ -1,10 +1,10 @@
-param([ValidateSet("Capacity","Recovery")][string]$Phase="Capacity",[switch]$Repeat,[string]$RunPattern,[switch]$Race,[switch]$ConsumerRegression)
+param([ValidateSet("Capacity","Recovery")][string]$Phase="Capacity",[switch]$Repeat,[string]$RunPattern,[switch]$Race,[switch]$ConsumerRegression,[ValidateSet("stage5-wp3","stage11-wp2")][string]$Evidence="stage5-wp3")
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 Push-Location (Join-Path $PSScriptRoot '..')
 $project = 'tm-stage5-wp3-' + [Guid]::NewGuid().ToString('N').Substring(0,8)
-$out = (New-Item -ItemType Directory -Force ".ai/stage5-wp3/$project").FullName
+$out = (New-Item -ItemType Directory -Force ".ai/$Evidence/$project").FullName
 $ports = @()
 $listeners = @()
 try {
@@ -31,6 +31,7 @@ $vars = @{
     TASKMESH_DISPATCH_EVIDENCE = $out
     TASKMESH_DISPATCH_BROKER = "$project-rabbitmq-1"
     TASKMESH_STAGE5_E2E = '1'
+    TASKMESH_STAGE11_WP2_MODEL_A_METRICS = if($Evidence -eq 'stage11-wp2'){'1'}else{''}
     TASKMESH_CONSUMER_EVIDENCE = $out
     TASKMESH_CONSUMER_BROKER = "$project-rabbitmq-1"
     TASKMESH_OUTBOX_INTEGRATION = '1'

@@ -13,6 +13,7 @@ import (
 	pb "github.com/gemhr/TaskMesh/gen/taskmesh/control/v1"
 	"github.com/gemhr/TaskMesh/internal/platform/broker"
 	"github.com/gemhr/TaskMesh/internal/platform/journal"
+	"github.com/gemhr/TaskMesh/internal/platform/observability"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
@@ -20,7 +21,12 @@ import (
 )
 
 func runRegistered(ctx context.Context, target, id string, r *journal.Receiver, log *slog.Logger, mode string, syncMode int, execution executionConfig) error {
-	conn, err := grpc.NewClient(target, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	m := observability.From(ctx)
+	options := []grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())}
+	if m != nil {
+		options = append(options, grpc.WithUnaryInterceptor(m.Client))
+	}
+	conn, err := grpc.NewClient(target, options...)
 	if err != nil {
 		return err
 	}
@@ -41,6 +47,9 @@ func runRegistered(ctx context.Context, target, id string, r *journal.Receiver, 
 	}
 	authority, revoke := context.WithCancel(context.Background())
 	defer revoke()
+	m.Set("executor_slots", execution.slots)
+	m.Set("executor_sessions", 1)
+	defer m.Set("executor_sessions", 0)
 	expiry := time.AfterFunc(remaining, revoke)
 	defer expiry.Stop()
 	c, err := NewCommandConsumer(r, broker.ConsumerSession{ExecutorID: s.ExecutorId, VolumeID: s.VolumeId, Epoch: s.SessionEpoch}, broker.DefaultConsumerConfig())
@@ -108,7 +117,7 @@ func runRegistered(ctx context.Context, target, id string, r *journal.Receiver, 
 	beat, cancelBeat := context.WithCancel(ctx)
 	defer cancelBeat()
 	beats := make(chan error, 1)
-	go func() { beats <- heartbeat(beat, authority, client, req, s.SessionEpoch, expiry) }()
+	go func() { beats <- heartbeat(beat, authority, client, req, s.SessionEpoch, expiry, log) }()
 	var consumerErr error
 	for {
 		select {
@@ -135,6 +144,10 @@ func runRegistered(ctx context.Context, target, id string, r *journal.Receiver, 
 			log.Info("service_stopping")
 			return nil
 		case <-authority.Done():
+			if ctx.Err() == nil {
+				m.Event("executor_session_end", "authority_lost", 1)
+				log.Warn("executor_authority_lost", "executor_id", id, "epoch", s.SessionEpoch)
+			}
 			cancelBeat()
 			if done != nil {
 				<-done
@@ -180,8 +193,9 @@ func register(ctx context.Context, c pb.ExecutorControlClient, r *pb.RegisterExe
 	return nil, 0, last
 }
 
-func heartbeat(ctx, authority context.Context, c pb.ExecutorControlClient, r *pb.RegisterExecutorRequest, epoch int64, expiry *time.Timer) error {
+func heartbeat(ctx, authority context.Context, c pb.ExecutorControlClient, r *pb.RegisterExecutorRequest, epoch int64, expiry *time.Timer, log *slog.Logger) error {
 	delay := 5 * time.Second
+	failures := 0
 	for {
 		bounded, cancel := context.WithCancel(ctx)
 		cancelOnLoss := context.AfterFunc(authority, cancel)
@@ -207,17 +221,28 @@ func heartbeat(ctx, authority context.Context, c pb.ExecutorControlClient, r *pb
 		switch status.Code(err) {
 		case codes.OK:
 			if !sameSession(s, r, epoch) {
+				log.Warn("heartbeat_receipt_rejected", "executor_id", r.ExecutorId, "epoch", epoch, "error_category", "invalid_receipt", "remaining_ms", s.GetLeaseRemainingMs())
 				return errors.New("invalid heartbeat session")
 			}
 			remaining := time.Duration(s.LeaseRemainingMs)*time.Millisecond - time.Since(start)
 			if remaining <= 0 || authority.Err() != nil {
+				log.Warn("heartbeat_receipt_rejected", "executor_id", r.ExecutorId, "epoch", epoch, "error_category", "confirmation_expired", "remaining_ms", remaining.Milliseconds())
 				return errors.New("heartbeat lease no longer valid")
 			}
 			expiry.Reset(remaining)
 			delay = 5 * time.Second
+			if failures > 0 {
+				log.Info("heartbeat_recovered", "executor_id", r.ExecutorId, "epoch", epoch, "failed_requests", failures)
+				failures = 0
+			}
 		case codes.Unavailable, codes.DeadlineExceeded, codes.ResourceExhausted:
+			failures++
+			if failures == 1 {
+				log.Warn("heartbeat_retry_started", "executor_id", r.ExecutorId, "epoch", epoch, "error_category", observability.RPCOutcome(err))
+			}
 			delay = time.Second
 		default:
+			log.Warn("heartbeat_rejected", "executor_id", r.ExecutorId, "epoch", epoch, "error_category", observability.RPCOutcome(err))
 			return err
 		}
 	}

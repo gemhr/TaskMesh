@@ -8,6 +8,7 @@ import (
 	"syscall"
 
 	"github.com/gemhr/TaskMesh/internal/config"
+	"github.com/gemhr/TaskMesh/internal/platform/observability"
 )
 
 func Main(service string, run func(context.Context, config.Config, *slog.Logger) error) {
@@ -22,8 +23,11 @@ func Main(service string, run func(context.Context, config.Config, *slog.Logger)
 		handler = slog.NewTextHandler(os.Stdout, options)
 	}
 	log := slog.New(handler).With("service", cfg.Service, "environment", cfg.Env)
+	slog.SetDefault(log)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, closeMetrics := observability.Configure(ctx, log)
 	err = run(ctx, cfg, log)
+	closeMetrics()
 	stop()
 	if err != nil {
 		log.Error("service_failed", "error", err)

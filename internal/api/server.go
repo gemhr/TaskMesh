@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -12,25 +13,37 @@ import (
 
 	"github.com/gemhr/TaskMesh/internal/config"
 	"github.com/gemhr/TaskMesh/internal/controller/aggregation"
+	"github.com/gemhr/TaskMesh/internal/controller/generation"
 	"github.com/gemhr/TaskMesh/internal/controller/jobstop"
 	"github.com/gemhr/TaskMesh/internal/platform/mysql"
+	"github.com/gemhr/TaskMesh/internal/platform/observability"
 	"github.com/gin-gonic/gin"
 )
 
 func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	gin.SetMode(gin.ReleaseMode)
+	m := observability.From(ctx)
 	var ready atomic.Bool
 	scope := "http"
 	var ping func(context.Context) error
 	var query *aggregation.Query
 	var stops *jobstop.Service
+	var opsDB *sql.DB
+	opsToken := os.Getenv("TASKMESH_OPS_READ_TOKEN")
 	stopToken := os.Getenv("TASKMESH_JOB_STOP_TOKEN")
 	token := os.Getenv("TASKMESH_JOB_READ_TOKEN")
+	submitToken := os.Getenv("TASKMESH_SHARED_SUBMIT_TOKEN")
+	if submitToken != "" && (len(submitToken) < 32 || submitToken == token || submitToken == opsToken || submitToken == stopToken) {
+		return errors.New("TASKMESH_SHARED_SUBMIT_TOKEN requires an independent token of at least 32 bytes")
+	}
 	if token != "" && len(token) < 32 {
 		return errors.New("TASKMESH_JOB_READ_TOKEN requires at least 32 bytes")
 	}
 	if stopToken != "" && (len(stopToken) < 32 || stopToken == token) {
 		return errors.New("TASKMESH_JOB_STOP_TOKEN requires an independent token of at least 32 bytes")
+	}
+	if opsToken != "" && (len(opsToken) < 32 || opsToken == token || opsToken == stopToken) {
+		return errors.New("TASKMESH_OPS_READ_TOKEN requires an independent token of at least 32 bytes")
 	}
 	if os.Getenv("TASKMESH_MYSQL_ADDR") != "" {
 		mysqlCfg, err := mysql.FromEnv()
@@ -42,6 +55,8 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 			return err
 		}
 		defer db.Close()
+		defer m.TrackPool("api", db)()
+		opsDB = db
 		if token != "" {
 			query = aggregation.New(db)
 		}
@@ -51,12 +66,22 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		scope = "http+mysql"
 		ping = func(ctx context.Context) error { return mysql.Ping(ctx, db, mysqlCfg.Timeout) }
 	}
-	router := routes(&ready, log, scope, ping)
+	var middleware []gin.HandlerFunc
+	if m != nil {
+		middleware = append(middleware, m.HTTP())
+	}
+	router := routes(&ready, log, scope, ping, middleware...)
+	if opsDB != nil && submitToken != "" {
+		sharedJobRoute(router, generation.New(opsDB), submitToken)
+	}
 	if query != nil {
 		jobRoutes(router, query, token)
 	}
 	if stops != nil {
 		stopRoute(router, stops, stopToken)
+	}
+	if opsDB != nil && opsToken != "" {
+		operationsRoute(router, sqlOpsReader{opsDB}, opsToken)
 	}
 	server := &http.Server{
 		Handler:           router,
@@ -91,8 +116,9 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	}
 }
 
-func routes(ready *atomic.Bool, log *slog.Logger, scope string, ping func(context.Context) error) *gin.Engine {
+func routes(ready *atomic.Bool, log *slog.Logger, scope string, ping func(context.Context) error, middleware ...gin.HandlerFunc) *gin.Engine {
 	router := gin.New()
+	router.Use(middleware...)
 	router.Use(gin.CustomRecoveryWithWriter(nil, func(c *gin.Context, recovered any) {
 		log.Error("http_panic", "error", recovered)
 		c.AbortWithStatus(http.StatusInternalServerError)

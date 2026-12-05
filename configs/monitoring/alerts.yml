@@ -1,0 +1,53 @@
+groups:
+  - name: taskmesh
+    rules:
+      - alert: TaskMeshControllerDown
+        expr: up{job="taskmesh",component="controller"} == 0
+        for: 45s
+        labels: {severity: critical}
+        annotations: {summary: "Controller 指标不可达", action: "核查控制进程、监听地址和目标网络"}
+      - alert: TaskMeshHeartbeatAbnormal
+        expr: (sum(rate(taskmesh_requests_total{transport="grpc_server",operation="Heartbeat",outcome!="ok"}[2m])) / sum(rate(taskmesh_requests_total{transport="grpc_server",operation="Heartbeat"}[2m])) > 0.05) and sum(increase(taskmesh_requests_total{transport="grpc_server",operation="Heartbeat"}[2m])) >= 40
+        for: 1m
+        labels: {severity: warning}
+        annotations: {summary: "心跳异常比例持续超过 5%", action: "区分租约准入、数据库异常和 Session 失效"}
+      - alert: TaskMeshLeaseBudgetExhausted
+        expr: sum(increase(taskmesh_events_total{operation="execution_cancel",outcome="budget_exhausted"}[2m])) > 0
+        for: 15s
+        labels: {severity: critical}
+        annotations: {summary: "执行器已耗尽本地续期安全预算", action: "检查续期回执、停止证据及资源状态"}
+      - alert: TaskMeshControlRejected
+        expr: (sum(rate(taskmesh_requests_total{transport="grpc_server",operation="GetExecutionControl",outcome=~"admission_rejected|wait_timeout"}[2m])) / sum(rate(taskmesh_requests_total{transport="grpc_server",operation="GetExecutionControl"}[2m])) > 0.05) and sum(increase(taskmesh_requests_total{transport="grpc_server",operation="GetExecutionControl"}[2m])) >= 40
+        for: 1m
+        labels: {severity: warning}
+        annotations: {summary: "控制读取持续高拒绝", action: "检查控制准入、连接周转和控制历史深度"}
+      - alert: TaskMeshOutboxBacklog
+        expr: (taskmesh_sample_value{source="mysql",kind="outbox_unsettled"} > 0) and on(instance,source) (taskmesh_sample_fresh{source="mysql"} == 1)
+        for: 2m
+        labels: {severity: warning}
+        annotations: {summary: "Outbox 存在持续未结算投递", action: "检查发布 Confirm、Broker 连接和最早可投递期限"}
+      - alert: TaskMeshReporterBacklog
+        expr: (taskmesh_sample_value{source="journal",kind=~"t8_backlog|t10_backlog"} > 0) and on(instance,source) (taskmesh_sample_fresh{source="journal"} == 1)
+        for: 2m
+        labels: {severity: warning}
+        annotations: {summary: "持久上报积压持续存在", action: "检查 T8/T10 RPC 和本地 Journal 确认"}
+      - alert: TaskMeshQuarantineGrowth
+        expr: (max without(instance) (taskmesh_sample_value{kind="resource_quarantined"} and on(instance,source) (taskmesh_sample_fresh{source="mysql"} == 1)) - min_over_time((max without(instance) (taskmesh_sample_value{kind="resource_quarantined"} and on(instance,source) (taskmesh_sample_fresh{source="mysql"} == 1)))[2m:15s])) > 0
+        for: 15s
+        labels: {severity: warning}
+        annotations: {summary: "资源隔离水位增长", action: "由运维检查安全事实，保留隔离"}
+      - alert: TaskMeshPoolWait
+        expr: rate(taskmesh_db_pool_wait_seconds_total[2m]) > 0.25
+        for: 1m
+        labels: {severity: warning}
+        annotations: {summary: "连接池累计等待超过每秒 0.25 秒", action: "对照池占用、连接周转和 SQL 尾延迟"}
+      - alert: TaskMeshSafetyRecoveryStale
+        expr: (taskmesh_sample_value{source="mysql",kind="resource_quarantined_overdue_seconds"} > 300) and on(instance,source) (taskmesh_sample_fresh{source="mysql"} == 1)
+        for: 1m
+        labels: {severity: warning}
+        annotations: {summary: "隔离资源最早租约截止已超过 5 分钟", action: "核对安全恢复和设备证据，告警本身无处置权限"}
+      - alert: TaskMeshGoroutineGrowth
+        expr: go_goroutines > 200 and deriv(go_goroutines[5m]) > 0.2
+        for: 2m
+        labels: {severity: warning}
+        annotations: {summary: "Goroutine 持续增长候选", action: "对照负载、堆和组件实例，必要时采集短窗口剖析"}

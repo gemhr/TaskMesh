@@ -5,6 +5,7 @@ import (
 
 	"encoding/json"
 	"fmt"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -13,12 +14,18 @@ import (
 	"github.com/gemhr/TaskMesh/internal/controller/generation"
 	"github.com/gemhr/TaskMesh/internal/platform/broker"
 	"github.com/gemhr/TaskMesh/internal/platform/mysql"
+	"github.com/gemhr/TaskMesh/internal/platform/observability"
 )
 
 func TestWP3Capacity(t *testing.T) {
 	ctx, db, ch, cfg := realDispatchFixture(t)
 	ctx, cancel := context.WithTimeout(ctx, 110*time.Second)
 	defer cancel()
+	var metrics *observability.Metrics
+	if os.Getenv("TASKMESH_STAGE11_WP2_MODEL_A_METRICS") == "1" {
+		metrics = observability.New()
+		ctx = observability.WithMetrics(ctx, metrics)
+	}
 	cfg.MaxOpen, cfg.MaxIdle = 4, 4
 	generator, err := mysql.Open(ctx, cfg)
 	requireOK(t, err)
@@ -27,6 +34,15 @@ func TestWP3Capacity(t *testing.T) {
 	dispatchDB, err := mysql.Open(ctx, cfg)
 	requireOK(t, err)
 	defer dispatchDB.Close()
+	defer metrics.TrackPool("generation", generator)()
+	defer metrics.TrackPool("dispatcher", dispatchDB)()
+	if metrics != nil {
+		defer func() {
+			response := httptest.NewRecorder()
+			metrics.Handler().ServeHTTP(response, httptest.NewRequest("GET", "/metrics", nil))
+			requireOK(t, os.WriteFile(filepath.Join(os.Getenv("TASKMESH_DISPATCH_EVIDENCE"), "model-a-runtime.metrics"), response.Body.Bytes(), 0600))
+		}()
+	}
 	rounds := []struct {
 		name                 string
 		count, budget, batch int

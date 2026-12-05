@@ -436,8 +436,16 @@ func wp3Settle(t *testing.T, ctx context.Context, db *sql.DB, svc *Service, clie
 			_, err := c.ReportStopEvidence(call, safetyRequest(t, key.Session, safetyFact(r.Report)))
 			return err
 		}))
-		must(t, svc.settleControlledResource(ctx, job, envs[i], key.ResourceId))
+		if os.Getenv("TASKMESH_STAGE10_DEPLOYMENT") != "1" {
+			must(t, svc.settleControlledResource(ctx, job, envs[i], key.ResourceId))
+		}
 	})
+	if os.Getenv("TASKMESH_STAGE10_DEPLOYMENT") == "1" {
+		wait(t, ctx, 2*time.Minute, func() bool {
+			var count int
+			return db.QueryRowContext(ctx, `SELECT COUNT(*) FROM resource_safety_settlements s JOIN execution_attempts a ON a.id=s.attempt_id JOIN execution_units u ON u.id=a.execution_unit_id WHERE u.job_id=?`, job).Scan(&count) == nil && count == len(keys)
+		})
+	}
 	must(t, aggregation.FinalizeJob(ctx, db, job))
 	p, err := aggregation.New(db).Progress(ctx, job)
 	must(t, err)

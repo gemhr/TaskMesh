@@ -14,6 +14,7 @@ import (
 	"github.com/gemhr/TaskMesh/internal/controller/aggregation"
 	"github.com/gemhr/TaskMesh/internal/controller/outbox"
 	"github.com/gemhr/TaskMesh/internal/controller/scheduler"
+	"github.com/gemhr/TaskMesh/internal/platform/mysql"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -49,7 +50,14 @@ func TestEnvironmentSequenceCapacity(t *testing.T) {
 	started := time.Now()
 	p := makeSequencePlan(n, 100, "night")
 	job := generateSequence(t, ctx, db, "capacity", p)
-	s := New(db)
+	cfg, err := mysql.FromEnv()
+	must(t, err)
+	cfg.InterpolateParams = true
+	cfg.MaxOpen, cfg.MaxIdle = LeasePoolOpen, LeasePoolIdle
+	leaseDB, err := mysql.Open(ctx, cfg)
+	must(t, err)
+	defer leaseDB.Close()
+	s := NewWithLeasePool(db, leaseDB)
 	c := client(t, serveFixture(t, ctx, s))
 	reg := request("wp3-sequence-capacity", 1)
 	live, err := c.RegisterExecutor(ctx, reg)
@@ -94,6 +102,8 @@ func TestEnvironmentSequenceCapacity(t *testing.T) {
 		results[i] = "PASS"
 	}
 	var phases []map[string]any
+	var archiveReport *pb.ReportExecutionRequest
+	var calls fleetSamples
 	for ordinal := 0; ordinal < 3; ordinal++ {
 		at := time.Now()
 		byAttempt := make(map[int64]int, n)
@@ -134,23 +144,39 @@ func TestEnvironmentSequenceCapacity(t *testing.T) {
 			if !ok {
 				t.Fatal(claim.AttemptID)
 			}
-			report, e := prepareReport(ctx, c, identity, claim, int64(1+ordinal*n+i))
-			must(t, e)
+			var report *pb.ReportExecutionRequest
+			must(t, mixedTry(ctx, &calls, func(call context.Context) error {
+				var err error
+				report, err = prepareReport(call, c, identity, claim, int64(1+ordinal*n+i))
+				return err
+			}))
 			key := &pb.ResourceAccessRequest{Session: identity, JobId: job, ExecutionUnitId: report.Report.ExecutionUnitId, AttemptId: claim.AttemptID,
 				ResourceId: resources[cidx], ResourceFencingToken: 1, LaunchId: report.Report.LaunchId}
-			_, e = c.AccessResource(ctx, key)
-			must(t, e)
+			must(t, mixedTry(ctx, &calls, func(call context.Context) error {
+				_, err := c.AccessResource(call, key)
+				return err
+			}))
 			if i%32 == 0 {
 				renew := proto.CloneOf(key)
 				renew.Renew = true
-				_, e = c.AccessResource(ctx, renew)
-				must(t, e)
+				must(t, mixedTry(ctx, &calls, func(call context.Context) error {
+					_, err := c.AccessResource(call, renew)
+					return err
+				}))
 			}
 			report = caseReport(t, report, results, "")
-			_, e = c.ReportExecution(ctx, report)
-			must(t, e)
-			_, e = c.ReportStopEvidence(ctx, safetyRequest(t, identity, safetyFact(report.Report)))
-			must(t, e)
+			if ordinal == 0 && i == 0 {
+				archiveReport = report
+			}
+			must(t, mixedTry(ctx, &calls, func(call context.Context) error {
+				_, err := c.ReportExecution(call, report)
+				return err
+			}))
+			safety := safetyRequest(t, identity, safetyFact(report.Report))
+			must(t, mixedTry(ctx, &calls, func(call context.Context) error {
+				_, err := c.ReportStopEvidence(call, safety)
+				return err
+			}))
 			must(t, s.settleControlledResource(ctx, job, envs[cidx], resources[cidx]))
 		})
 		phase := map[string]any{"ordinal": ordinal, "allocations": n, "allocate_seconds": allocation.Seconds(), "allocate_per_s": float64(n) / allocation.Seconds(),
@@ -193,7 +219,10 @@ func TestEnvironmentSequenceCapacity(t *testing.T) {
 	after := db.Stats()
 	evidence(t, dir, "sequence-capacity", map[string]any{"setup_seconds": setup.Seconds(), "total_seconds": time.Since(started).Seconds(), "environments": n, "versions": versionCount, "cases": caseCount,
 		"immutable_case_history": history, "case_tables_estimated_bytes": size, "case_mismatch": badCases, "binding_mismatch": badBinding, "illegal_overlap": overlap,
-		"leases": leases, "handoffs": continues, "job_state": jobState, "phases": phases, "pool_waits": after.WaitCount - before.WaitCount,
+		"leases": leases, "handoffs": continues, "rpc": calls.record(), "job_state": jobState, "phases": phases, "pool_waits": after.WaitCount - before.WaitCount,
 		"pool_wait_us": (after.WaitDuration - before.WaitDuration).Microseconds(), "version_lookup_explain": json.RawMessage(explain),
 		"simulated_linux_and_rabbitmq_deliveries": true, "compound_digest_sample": fmt.Sprintf("%x", sha256.Sum256([]byte(explain)))})
+	if os.Getenv("TASKMESH_STAGE11_ARCHIVE_VERIFY") == "1" {
+		verifyStage11Archive(t, ctx, db, dir, c, archiveReport, int64(caseCount), n == 100)
+	}
 }

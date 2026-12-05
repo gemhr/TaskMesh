@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/gemhr/TaskMesh/internal/platform/journal"
+	"github.com/gemhr/TaskMesh/internal/platform/observability"
 	"github.com/gemhr/TaskMesh/internal/platform/result"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
@@ -133,6 +134,11 @@ func (c *CommandControl) reportOne(ctx context.Context, x journal.ReportCandidat
 			if err == nil {
 				stats.accepted.Add(1)
 				if response.Replayed {
+					observability.From(ctx).Event("reporter_t8", "center_replayed", 1)
+				} else {
+					observability.From(ctx).Event("reporter_t8", "center_accepted", 1)
+				}
+				if response.Replayed {
 					stats.replays.Add(1)
 				}
 				local, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
@@ -142,16 +148,18 @@ func (c *CommandControl) reportOne(ctx context.Context, x journal.ReportCandidat
 				cancel()
 				if err == nil {
 					stats.confirmed.Add(1)
+					observability.From(ctx).Event("reporter_t8", "journal_confirmed", 1)
 					return
 				}
 			}
 		}
 	}
-	handleReportFailure(ctx, x, err, stats, log, lost, c.journal.DeferReport)
+	handleReportFailure(ctx, x, err, stats, log, lost, c.journal.DeferReport, "reporter_t8")
 }
 
-func handleReportFailure(ctx context.Context, x journal.ReportCandidate, err error, stats *reporterStats, log *slog.Logger, lost func(), deferReport func(context.Context, int64, int64, string, bool) error) {
+func handleReportFailure(ctx context.Context, x journal.ReportCandidate, err error, stats *reporterStats, log *slog.Logger, lost func(), deferReport func(context.Context, int64, int64, string, bool) error, operation string) {
 	if currentSessionError(err) {
+		observability.From(ctx).Event(operation, "authority_lost", 1)
 		lost()
 		return
 	}
@@ -163,8 +171,10 @@ func handleReportFailure(ctx context.Context, x journal.ReportCandidate, err err
 	case codes.AlreadyExists, codes.InvalidArgument, codes.PermissionDenied, codes.NotFound, codes.FailedPrecondition:
 		permanent = true
 	}
+	outcome := "retry_scheduled"
 	if permanent {
 		stats.blocked.Add(1)
+		outcome = "blocked"
 	} else {
 		stats.retries.Add(1)
 	}
@@ -177,7 +187,9 @@ func handleReportFailure(ctx context.Context, x journal.ReportCandidate, err err
 	}
 	if saveErr := deferReport(ctx, x.Seq, next, diagnostic, permanent); saveErr != nil {
 		log.Warn("result_report_retry_write_failed", "seq", x.Seq, "error", saveErr)
+		outcome = "defer_write_error"
 	}
+	observability.From(ctx).Event(operation, outcome, 1)
 	log.Warn("result_report_deferred", "seq", x.Seq, "permanent", permanent, "error", err)
 }
 

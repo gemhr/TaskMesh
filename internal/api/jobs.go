@@ -94,6 +94,26 @@ func jobRoutes(router *gin.Engine, q *aggregation.Query, token string) {
 		}
 		c.JSON(http.StatusOK, page)
 	})
+
+	jobs.GET("/units/:unit/attempts/:attempt/cases", func(c *gin.Context) {
+		job, jerr := strconv.ParseInt(c.Param("job"), 10, 64)
+		unit, uerr := strconv.ParseInt(c.Param("unit"), 10, 64)
+		attempt, terr := strconv.ParseInt(c.Param("attempt"), 10, 64)
+		after, aerr := strconv.ParseInt(c.DefaultQuery("after", "-1"), 10, 64)
+		limit, lerr := strconv.Atoi(c.DefaultQuery("limit", "50"))
+		if jerr != nil || uerr != nil || terr != nil || aerr != nil || lerr != nil {
+			c.Status(http.StatusBadRequest)
+			return
+		}
+		ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Second)
+		defer cancel()
+		page, err := q.CaseHistory(ctx, job, unit, attempt, after, limit)
+		if err != nil {
+			jobReadError(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, page)
+	})
 }
 
 func jobReadError(c *gin.Context, err error) {
