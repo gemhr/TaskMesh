@@ -71,3 +71,10 @@ func (q *Query) CaseHistory(ctx context.Context, job, unit, attempt, after int64
 	}
 	return p, rows.Err()
 }
+
+// SharedJobOperation 供可信 Job 读取方核对共享提交身份。
+func (q *Query) SharedJobOperation(ctx context.Context, key string) (int64, error) {
+	var id int64
+	err := q.db.QueryRowContext(ctx, "SELECT id FROM jobs WHERE caller_scope='shared-job-api' AND request_key=?", key).Scan(&id)
+	return id, err
+}

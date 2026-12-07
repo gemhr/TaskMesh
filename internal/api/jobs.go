@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -18,7 +19,7 @@ import (
 func jobRoutes(router *gin.Engine, q *aggregation.Query, token string) {
 	expected := sha256.Sum256([]byte(token))
 	slots := make(chan struct{}, 2)
-	jobs := router.Group("/v1/jobs/:job", func(c *gin.Context) {
+	authorize := func(c *gin.Context) {
 		value, ok := strings.CutPrefix(c.GetHeader("Authorization"), "Bearer ")
 		actual := sha256.Sum256([]byte(value))
 		if !ok || subtle.ConstantTimeCompare(actual[:], expected[:]) != 1 {
@@ -33,7 +34,25 @@ func jobRoutes(router *gin.Engine, q *aggregation.Query, token string) {
 		default:
 			c.AbortWithStatus(http.StatusTooManyRequests)
 		}
+	}
+	jobs := router.Group("/v1/jobs/:job", authorize)
+	operationKey := regexp.MustCompile("^[a-f0-9]{64}$")
+	router.GET("/v1/shared-job-operations/:key", authorize, func(c *gin.Context) {
+		key := c.Param("key")
+		if !operationKey.MatchString(key) {
+			c.Status(http.StatusBadRequest)
+			return
+		}
+		ctx, cancel := context.WithTimeout(c.Request.Context(), 2*time.Second)
+		defer cancel()
+		job, err := q.SharedJobOperation(ctx, key)
+		if err != nil {
+			jobReadError(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"job_id": job})
 	})
+
 	progress := func(c *gin.Context) {
 		id, err := strconv.ParseInt(c.Param("job"), 10, 64)
 		if err != nil || id < 1 {

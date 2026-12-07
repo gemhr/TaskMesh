@@ -1,5 +1,5 @@
 param(
-    [ValidateSet('Capacity','ModelA','FaultModelA','Stack','Runner','LeaseFault','Operations','BrokerFault','DualBudget','StopAuth','History','Control','Archive','Sequence','LateResult','LateSafety','Shared','Handoff','SharedCapacity','SharedAging')][string]$Phase='Stack',
+    [ValidateSet('Capacity','ModelA','FaultModelA','Stack','Runner','LeaseFault','Operations','BrokerFault','DualBudget','StopAuth','History','Control','Archive','Sequence','LateResult','LateSafety','Shared','Handoff','SharedCapacity','SharedAging','MCP')][string]$Phase='Stack',
     [ValidateSet('Off','On')][string]$Monitoring='On',
     [ValidateSet(1000,3000)][int]$Resources=1000,
     [switch]$Deployment,
@@ -10,7 +10,7 @@ param(
     [string]$HistoryBaselineBinary,
     [ValidateRange(0,240)][int]$SoakMinutes=0,
     [ValidateSet(0,4,8)][int]$MainIdle=0,
-    [ValidateSet('stage11-wp1','stage11-wp2','stage11-wp3','stage11-wp4')][string]$Evidence='stage11-wp1' 
+    [ValidateSet('stage11-wp1','stage11-wp2','stage11-wp3','stage11-wp4','stage12-wp1')][string]$Evidence='stage11-wp1'
 )
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$true
@@ -58,6 +58,8 @@ $vars=@{
     TASKMESH_STAGE11_WP2_BROKER_FAULT=if($Phase -eq 'BrokerFault'){'1'}else{'0'}
     TASKMESH_WP4_CAPACITY_SMALL=if($SharedSmoke){'1'}else{'0'}
     TASKMESH_SHARED_SUBMIT_TOKEN=[Guid]::NewGuid().ToString('N')
+    TASKMESH_JOB_READ_TOKEN=if($Phase -eq 'MCP'){[Guid]::NewGuid().ToString('N')}else{$env:TASKMESH_JOB_READ_TOKEN}
+    TASKMESH_JOB_STOP_TOKEN=if($Phase -eq 'MCP'){[Guid]::NewGuid().ToString('N')}else{$env:TASKMESH_JOB_STOP_TOKEN}
     TASKMESH_OPS_READ_TOKEN=[Guid]::NewGuid().ToString('N')
     TASKMESH_HTTP_ADDR="127.0.0.1:$($ports[8])"
     TASKMESH_STAGE11_WP2_DUAL=if($Phase -eq 'DualBudget'){'1'}else{'0'}
@@ -162,10 +164,15 @@ try {
         if($Deployment -or $Phase -in @('ModelA','FaultModelA','Runner','LeaseFault','BrokerFault','DualBudget','StopAuth','LateResult','Shared','SharedCapacity')){
             go build -o "$out/controller.exe" ./cmd/taskmesh-controller
         }
+        if($Phase -eq 'MCP'){
+            go build -o "$out/api.exe" ./cmd/taskmesh-api
+            go build -o "$out/mcp.exe" ./cmd/taskmesh-mcp
+            go build -o "$out/controller.exe" ./cmd/taskmesh-controller
+        }
         if($Phase -in @('BrokerFault','LeaseFault','DualBudget','StopAuth','Shared','SharedCapacity')){
             go build -o "$out/api.exe" ./cmd/taskmesh-api
         }
-        if($Phase -in @('ModelA','FaultModelA','Runner','LeaseFault','BrokerFault')) {
+        if($Phase -in @('ModelA','FaultModelA','Runner','LeaseFault','BrokerFault','MCP')) {
             $linux=@{GOOS=$env:GOOS;GOARCH=$env:GOARCH;CGO_ENABLED=$env:CGO_ENABLED}
             $env:GOOS='linux';$env:GOARCH='amd64';$env:CGO_ENABLED='0'
             try { go build -o "$out/executor-linux" ./cmd/taskmesh-executor }
@@ -222,6 +229,7 @@ try {
             'History' {'^TestStage10HistoryPressure$'}
             'Control' {'^(TestStage10BoundedControl|TestStage10ControlSnapshotStopCommit)$'}
             'Archive' {'^TestEnvironmentSequenceCapacity$'}
+            'MCP' {'^TestStage12MCP$'}
             'SharedAging' {'^TestSharedAgingMySQL$'}
             'Shared' {'^TestSharedSchedulingMySQL$'}
             'SharedCapacity' {'^TestSharedSchedulingCapacity$'}

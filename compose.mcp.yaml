@@ -1,0 +1,25 @@
+services:
+  mcp:
+    build:
+      context: .
+      args:
+        SERVICE: taskmesh-mcp
+    environment:
+      TASKMESH_MCP_ADDR: 0.0.0.0:8090
+      TASKMESH_MCP_API: ${TASKMESH_MCP_API:-http://api:8080}
+      TASKMESH_MCP_HOST: ${TASKMESH_MCP_HOST:-127.0.0.1:8090}
+      TASKMESH_MCP_ORIGIN: ${TASKMESH_MCP_ORIGIN:-}
+      TASKMESH_MCP_CLIENT_TOKEN: ${TASKMESH_MCP_CLIENT_TOKEN:?set client token}
+      TASKMESH_MCP_GRANTS_FILE: /run/secrets/mcp_grants
+      TASKMESH_JOB_READ_TOKEN: ${TASKMESH_JOB_READ_TOKEN:?set read token}
+      TASKMESH_SHARED_SUBMIT_TOKEN: ${TASKMESH_SHARED_SUBMIT_TOKEN:-}
+      TASKMESH_JOB_STOP_TOKEN: ${TASKMESH_JOB_STOP_TOKEN:-}
+    secrets:
+      - mcp_grants
+    ports:
+      - "127.0.0.1:${TASKMESH_MCP_PORT:-8090}:8090"
+    stop_grace_period: 15s
+    read_only: true
+secrets:
+  mcp_grants:
+    file: ${TASKMESH_MCP_GRANTS_SOURCE:?set grants file}
