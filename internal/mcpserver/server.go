@@ -15,11 +15,20 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gemhr/TaskMesh/internal/controller/generation"
 	"github.com/gemhr/TaskMesh/internal/platform/observability"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+type CISource struct {
+	Release                         *generation.SignalRelease
+	Deployment, Tenant, Space, User string
+	Job                             int64
+	Revoked                         bool
+	Expires                         time.Time
+}
 type Grant struct {
+	Sources   []CISource
 	Subject   string
 	Token     string
 	Resources []int64
@@ -29,6 +38,7 @@ type Grant struct {
 	Expires   time.Time
 }
 type Config struct {
+	Deployment                                                        string
 	API, ReadToken, SubmitToken, StopToken, Host, Origin, ClientToken string
 	Grants                                                            []Grant
 }
@@ -100,7 +110,11 @@ func New(cfg Config, metrics *observability.Metrics) (http.Handler, error) {
 	}
 	s := service{cfg: cfg, metrics: metrics, writes: make(chan struct{}, 2), client: &http.Client{Timeout: 7 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 	server := mcp.NewServer(&mcp.Implementation{Name: "taskmesh", Version: "1.0.0"}, nil)
-	mcp.AddTool(server, &mcp.Tool{Name: "submit_job", Description: "提交授权范围内的单版本任务。超时后用原 operation_id 原样重放。"}, s.submit)
+	if cfg.Deployment != "" {
+		mcp.AddTool(server, &mcp.Tool{Name: "get_ci_evidence", Description: "读取指定批次信号测试结果和故障簇。Next 非零时继续用 offset 查询。"}, s.signal)
+	}
+	mcp.AddTool(server, &mcp.Tool{Name: "submit_job", Description: "提交授权范围内的单版本任务。未知时只读核对原操作。"}, s.submit)
+	mcp.AddTool(server, &mcp.Tool{Name: "get_submission", Description: "只读核对当前主体的原操作及计划，返回受理的 Job，不保证生成完成。"}, s.lookup)
 	mcp.AddTool(server, &mcp.Tool{Name: "get_job_status", Description: "查询由当前主体实际提交的 Job。"}, s.status)
 	mcp.AddTool(server, &mcp.Tool{Name: "get_case_results", Description: "按序号分页查询自己提交任务的不可变用例结果。"}, s.cases)
 	mcp.AddTool(server, &mcp.Tool{Name: "stop_job", Description: "对当前主体提交的 Job 发起正式停止。回执仅确认接纳。"}, s.stop)
@@ -243,9 +257,62 @@ func (s service) respond(code int, data json.RawMessage, mutation bool) (*mcp.Ca
 	}
 	return s.result("UNAVAILABLE", nil, true, false)
 }
+func (s service) lookup(ctx context.Context, _ *mcp.CallToolRequest, x Submit) (*mcp.CallToolResult, any, error) {
+	g, _ := ctx.Value(principalKey{}).(Grant)
+	if !g.Submit || !slices.Contains(g.Resources, x.Resource) || (x.Priority == "HIGH" && !g.High) {
+		return s.result("FORBIDDEN", nil, true, false)
+	}
+	if !identity.MatchString(x.Operation) {
+		return s.result("INVALID", nil, true, false)
+	}
+	submitted := x
+	if x.Priority == "NORMAL" {
+		x.Priority = ""
+	}
+	digest, err := generation.PlanDigest(generation.Plan{Environments: []generation.EnvironmentPlan{{Source: "MANUAL", ResourceType: "controlled-sql", Capability: x.Capability, Versions: []string{x.Version}, ResourceIDs: []int64{x.Resource}, Priority: x.Priority, Cases: x.Cases}}})
+	if err != nil {
+		return s.result("INVALID", nil, true, false)
+	}
+	code, raw := s.call(ctx, "GET", "/v1/shared-job-operations/"+key(g.Subject, "submit", x.Operation), s.cfg.ReadToken, "", nil)
+	if code != 200 {
+		return s.respond(code, raw, false)
+	}
+	var record struct {
+		Digest string `json:"request_digest"`
+		Job    int64  `json:"job_id"`
+	}
+	if json.Unmarshal(raw, &record) != nil || record.Job <= 0 || record.Digest == "" {
+		return s.result("UNAVAILABLE", nil, true, false)
+	}
+	if record.Digest != digest {
+		return s.result("CONFLICT", nil, true, false)
+	}
+	var proof map[string]any
+	if json.Unmarshal(raw, &proof) != nil {
+		return s.result("UNAVAILABLE", nil, true, false)
+	}
+	proof["submission"] = submitted
+	proof["job_id"] = record.Job
+	raw, _ = json.Marshal(proof)
+	return s.respond(code, raw, false)
+}
+
 func (s service) submit(ctx context.Context, _ *mcp.CallToolRequest, x Submit) (*mcp.CallToolResult, any, error) {
 	s.metrics.Event("mcp_tool", "submit", 1)
 	g, _ := ctx.Value(principalKey{}).(Grant)
+	if x.Capability == "ci-signal" {
+		ok := false
+		for _, src := range g.Sources {
+			r := src.Release
+			if r != nil && src.Job == r.Job && src.Deployment == s.cfg.Deployment && r.Deployment == src.Deployment && !src.Revoked && time.Now().Before(src.Expires) &&
+				r.Resource == x.Resource && x.Version == "fix@"+r.Build && len(x.Cases) == 1 && x.Cases[0] == r.Case && (x.Priority == "" || x.Priority == "NORMAL") {
+				ok = true
+			}
+		}
+		if !ok {
+			return s.result("FORBIDDEN", nil, true, false)
+		}
+	}
 	if !g.Submit || !slices.Contains(g.Resources, x.Resource) || (x.Priority == "HIGH" && !g.High) {
 		return s.result("FORBIDDEN", nil, true, false)
 	}
@@ -267,6 +334,47 @@ func (s service) submit(ctx context.Context, _ *mcp.CallToolRequest, x Submit) (
 	c, d := s.call(ctx, "POST", "/v1/shared-jobs", s.cfg.SubmitToken, key(g.Subject, "submit", x.Operation), map[string]any{"environments": []any{env}})
 	return s.respond(c, d, true)
 }
+
+type SignalQuery struct {
+	ID         int64  `json:"job_id"`
+	Offset     int    `json:"offset,omitempty"`
+	Deployment string `json:"deployment"`
+	Tenant     string `json:"tenant_id"`
+	Space      string `json:"space_id"`
+	User       string `json:"user_id"`
+	Operation  string `json:"submission_operation_id,omitempty"`
+}
+
+func (s service) signal(ctx context.Context, _ *mcp.CallToolRequest, x SignalQuery) (*mcp.CallToolResult, any, error) {
+	g, _ := ctx.Value(principalKey{}).(Grant)
+	if x.ID < 1 || x.Offset < 0 || x.Deployment == "" || x.Deployment != s.cfg.Deployment || x.User == "" || x.Space == "" || x.Tenant == "" {
+		return s.result("FORBIDDEN", nil, true, false)
+	}
+	allowed := false
+	var release *generation.SignalRelease
+	for _, src := range g.Sources {
+		if src.Deployment == x.Deployment && src.Job == x.ID && src.Tenant == x.Tenant && src.Space == x.Space && src.User == x.User && !src.Revoked && time.Now().Before(src.Expires) {
+			allowed = true
+			if r := src.Release; r != nil && r.Deployment == x.Deployment && r.Job == x.ID {
+				release = r
+			}
+		}
+	}
+	if !allowed && (x.Operation == "" || s.ownership(ctx, g, Job{x.ID, x.Operation}) != "") {
+		return s.result("FORBIDDEN", nil, true, false)
+	}
+	code, raw := s.call(ctx, "GET", fmt.Sprintf("/v1/jobs/%d/signal?offset=%d", x.ID, x.Offset), s.cfg.ReadToken, "", nil)
+	if code == 200 && release != nil {
+		var page map[string]json.RawMessage
+		if json.Unmarshal(raw, &page) != nil {
+			return s.result("UNAVAILABLE", nil, true, false)
+		}
+		page["Release"], _ = json.Marshal(release)
+		raw, _ = json.Marshal(page)
+	}
+	return s.respond(code, raw, false)
+}
+
 func (s service) status(ctx context.Context, _ *mcp.CallToolRequest, x Job) (*mcp.CallToolResult, any, error) {
 	s.metrics.Event("mcp_tool", "status", 1)
 	g, _ := ctx.Value(principalKey{}).(Grant)

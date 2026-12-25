@@ -27,7 +27,7 @@ async def run():
         async with ClientSession(read, write) as session:
             initialized = await session.initialize()
             names = sorted(t.name for t in (await session.list_tools()).tools)
-            assert names == ["get_case_results", "get_job_status", "stop_job", "submit_job"]
+            assert names == ["get_case_results", "get_job_status", "get_submission", "stop_job", "submit_job"]
             submission = {"operation_id": "logical-submit-1", "resource_id": 1,
                           "capability": "mcp-fixture", "version": "rev-1", "cases": ["smoke"]}
 
@@ -78,7 +78,9 @@ async def run():
                 summary = {"lost": True}
             else:
                 known = int(os.environ["WP1_MCP_JOB"])
-                accepted = await call("submit_job", submission, "ACCEPTED")
+                await call("get_submission", dict(submission, operation_id="missing"), "NOT_FOUND")
+                await call("get_submission", dict(submission, version="different"), "CONFLICT")
+                accepted = await call("get_submission", submission, "OK")
                 assert accepted["data"]["job_id"] == known
                 await call("submit_job", dict(submission, version="different"), "CONFLICT")
                 await call("submit_job", dict(submission, resource_id=2), "FORBIDDEN")

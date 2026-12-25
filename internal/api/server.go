@@ -76,6 +76,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	}
 	if query != nil {
 		jobRoutes(router, query, token)
+		ciAdmission(router, opsDB, os.Getenv("TASKMESH_CI_OPERATOR"), os.Getenv("TASKMESH_CI_OPERATOR_TOKEN"))
 	}
 	if stops != nil {
 		stopRoute(router, stops, stopToken)

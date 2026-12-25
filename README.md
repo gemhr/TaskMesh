@@ -106,3 +106,11 @@ go build -o .ai/wp3/taskmesh-benchmark.exe ./cmd/taskmesh-benchmark
 ```
 
 [实验契约及实测结果](docs/performance/stage1-serial-baseline.md)
+
+## 合成信号 CI
+
+应用 MySQL 023 后，API 和 MCP 使用同一 TASKMESH_CI_DEPLOYMENT。独立运维凭证 TASKMESH_CI_OPERATOR 和 TASKMESH_CI_OPERATOR_TOKEN 启用 POST /v1/ci-admission。提交 Job、Environment、Paused 和唯一 Operation，仅阻止该 CI 环境后续准入，恢复用新 Operation。停止和资源释放沿用原控制链。
+
+仅在受控 Linux Executor 部署受信 scripts/ci_signal.py 和按 SHA-256 命名的 JSON 文件。ci-signal 使用版本名加 @ 和小写摘要，参数依次为摘要和清单顺序的 Case。支持 rx 或 tx 的 gain、offset，以及 0 至 99 的样本。每批最多 600 条，GET /v1/jobs/{id}/signal?offset=0 以 Next 为下一偏移，零表示结束。signal.v1 按部署、批次、版本、特性、错误和症状聚类，成员变化更新 Revision。未知结果计入 Unknown。
+
+MCP 独立主体的 Sources 按 Deployment、Job、Tenant、Space、User、Expires、Revoked 授予 get_ci_evidence，撤销需重启服务使配置生效。单独核准 Submit 与 Resources。发布人员核对隔离产物来源、固定程序、原批次与审批记录。在空的离线发布目录运行 taskmesh-signal-import release.json，从标准输入传入原始规范 JSON 字节。元数据包含 Deployment、Job、Cluster、Revision、Original、Build、Resource、Case、Artifact，固定路径 artifacts/signal.json。合并输出到受控资产映射，保留旧映射，排空并确认执行器新会话就绪后才把核准元数据加入对应来源的 Release。不得在执行器切换期间放行。遇到 NEEDS_RECONCILE 保持隔离并按原会话核对，不手工改写状态。

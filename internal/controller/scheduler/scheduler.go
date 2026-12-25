@@ -122,7 +122,11 @@ func (s *Service) allocate(ctx context.Context, c Candidate) (Binding, error) {
 		}
 		return b, err
 	}
-	if !due {
+	var paused bool
+	if err = tx.QueryRowContext(ctx, `SELECT COALESCE((SELECT paused FROM ci_admission_events WHERE environment_run_id=? ORDER BY id DESC LIMIT 1),FALSE)`, c.Environment).Scan(&paused); err != nil {
+		return b, err
+	}
+	if paused || !due {
 		return b, ErrIneligible
 	}
 	if ordinal == 0 && !allowed {

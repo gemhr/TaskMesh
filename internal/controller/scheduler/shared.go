@@ -26,6 +26,7 @@ const dueBand = `SELECT e.id,e.job_id,e.resource_type,e.capability,e.source,COAL
  JOIN jobs j ON j.id=e.job_id
  JOIN job_batches b ON b.job_id=e.job_id AND b.batch_no=e.batch_no
  WHERE e.status='PLANNED' AND e.base_priority <=> ? AND e.next_schedule_at<=UTC_TIMESTAMP(6)
+ AND NOT COALESCE((SELECT paused FROM ci_admission_events WHERE environment_run_id=e.id ORDER BY id DESC LIMIT 1),FALSE)
  AND b.status='DONE' AND j.stop_reason IS NULL AND j.status IN ('ACTIVE','GENERATING')
  ORDER BY e.next_schedule_at,e.id LIMIT 16`
 

@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -45,12 +46,12 @@ func jobRoutes(router *gin.Engine, q *aggregation.Query, token string) {
 		}
 		ctx, cancel := context.WithTimeout(c.Request.Context(), 2*time.Second)
 		defer cancel()
-		job, err := q.SharedJobOperation(ctx, key)
+		job, digest, status, err := q.SharedJobOperation(ctx, key)
 		if err != nil {
 			jobReadError(c, err)
 			return
 		}
-		c.JSON(http.StatusOK, gin.H{"job_id": job})
+		c.JSON(http.StatusOK, gin.H{"job_id": job, "request_digest": digest, "job_status": status})
 	})
 
 	progress := func(c *gin.Context) {
@@ -68,6 +69,22 @@ func jobRoutes(router *gin.Engine, q *aggregation.Query, token string) {
 		}
 		c.JSON(http.StatusOK, p)
 	}
+	jobs.GET("/signal", func(c *gin.Context) {
+		id, e := strconv.ParseInt(c.Param("job"), 10, 64)
+		offset, oe := strconv.Atoi(c.DefaultQuery("offset", "0"))
+		if e != nil || oe != nil {
+			c.Status(400)
+			return
+		}
+		ctx, cancel := context.WithTimeout(c.Request.Context(), 3*time.Second)
+		defer cancel()
+		page, err := q.SignalCases(ctx, id, offset, os.Getenv("TASKMESH_CI_DEPLOYMENT"))
+		if err != nil {
+			jobReadError(c, err)
+			return
+		}
+		c.JSON(200, page)
+	})
 	jobs.GET("", progress)
 	jobs.GET("/progress", progress)
 	list := func(results bool) gin.HandlerFunc {

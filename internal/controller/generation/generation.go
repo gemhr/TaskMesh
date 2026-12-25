@@ -72,6 +72,11 @@ func snapshot(plan Plan) ([]byte, string, error) {
 	return body, hex.EncodeToString(sum[:]), nil
 }
 
+func PlanDigest(plan Plan) (string, error) {
+	_, digest, err := snapshot(plan)
+	return digest, err
+}
+
 func Validate(plan Plan) error {
 	_, _, err := snapshot(plan)
 	return err

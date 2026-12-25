@@ -1,7 +1,10 @@
 package executor
 
 import (
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
+	"github.com/gemhr/TaskMesh/internal/platform/result"
 	"io"
 	"os"
 	"path/filepath"
@@ -46,4 +49,25 @@ func completeCaseOutcomes(x []string, count int) bool {
 		}
 	}
 	return true
+}
+
+func readSignal(dir string, args, outcomes []string) *result.SignalEvidence {
+	path := filepath.Join(dir, "ci-signal.json")
+	st, err := os.Lstat(path)
+	if err != nil || !st.Mode().IsRegular() || st.Size() > 2048 || len(args) != len(outcomes)+1 {
+		return nil
+	}
+	raw, err := os.ReadFile(path)
+	var e result.SignalEvidence
+	if err != nil || json.Unmarshal(raw, &e) != nil || e.Build != args[0] || len(e.Build) != 64 || !e.Cleaned || len(e.Delta) != len(outcomes) {
+		return nil
+	}
+	for i, v := range e.Delta {
+		if v < -10000 || v > 10000 || (v == 0 && outcomes[i] != "PASS") || (v != 0 && outcomes[i] != "FAIL") {
+			return nil
+		}
+	}
+	cases, _ := json.Marshal(args[1:])
+	e.CaseDigest = fmt.Sprintf("%x", sha256.Sum256(cases))
+	return &e
 }

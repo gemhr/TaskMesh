@@ -26,7 +26,7 @@ func run() error {
 	defer stop()
 	ctx, closeMetrics := observability.Configure(ctx, slog.Default())
 	defer closeMetrics()
-	cfg := mcpserver.Config{ClientToken: os.Getenv("TASKMESH_MCP_CLIENT_TOKEN"), API: os.Getenv("TASKMESH_MCP_API"), Host: os.Getenv("TASKMESH_MCP_HOST"), Origin: os.Getenv("TASKMESH_MCP_ORIGIN"), ReadToken: os.Getenv("TASKMESH_JOB_READ_TOKEN"), SubmitToken: os.Getenv("TASKMESH_SHARED_SUBMIT_TOKEN"), StopToken: os.Getenv("TASKMESH_JOB_STOP_TOKEN")}
+	cfg := mcpserver.Config{Deployment: os.Getenv("TASKMESH_CI_DEPLOYMENT"), ClientToken: os.Getenv("TASKMESH_MCP_CLIENT_TOKEN"), API: os.Getenv("TASKMESH_MCP_API"), Host: os.Getenv("TASKMESH_MCP_HOST"), Origin: os.Getenv("TASKMESH_MCP_ORIGIN"), ReadToken: os.Getenv("TASKMESH_JOB_READ_TOKEN"), SubmitToken: os.Getenv("TASKMESH_SHARED_SUBMIT_TOKEN"), StopToken: os.Getenv("TASKMESH_JOB_STOP_TOKEN")}
 	file, err := os.Open(os.Getenv("TASKMESH_MCP_GRANTS_FILE"))
 	if err != nil {
 		return errors.New("cannot open MCP grant configuration")

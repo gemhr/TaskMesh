@@ -250,6 +250,13 @@ func (c *CommandControl) executeWithRunner(ctx context.Context, root string, x j
 	}
 	if x.Envelope.CaseCount > 0 && result.GroupStopped {
 		result.CaseOutcomes = readCaseOutcomes(dir, x.Envelope.CaseCount)
+		if filepath.Base(spec.executable) == "ci_signal.py" && result.Outcome == "SUCCESS" {
+			result.Signal = readSignal(dir, spec.args, result.CaseOutcomes)
+			if result.Signal == nil {
+				result.Outcome = "OUTPUT_FAILED"
+				result.CaseOutcomes = nil
+			}
+		}
 		if (result.Outcome == "SUCCESS" || result.Outcome == "EXIT_FAILED") && !completeCaseOutcomes(result.CaseOutcomes, x.Envelope.CaseCount) {
 			result.Outcome = "OUTPUT_FAILED"
 		}
